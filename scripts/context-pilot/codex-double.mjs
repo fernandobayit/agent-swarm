@@ -80,7 +80,20 @@ async function run(config) {
   }
   const output = `pilot-ok ${name}`;
   // Let the official runner persist the provider and finish via /finish.
-  return { exitCode: 0, isError: false, output };
+  // Synthetic usage only. Let the API price it, never claim a provider bill.
+  const cost = {
+    model: "gpt-5.5",
+    provider: "codex",
+    totalCostUsd: 0,
+    estimated: true,
+    inputTokens: 1000,
+    outputTokens: 100,
+    cacheReadTokens: 0,
+    durationMs: 100,
+    numTurns: 1,
+    isError: false,
+  };
+  return { exitCode: 0, isError: false, output, cost };
 }
 
 const lines = createInterface({ input: process.stdin });

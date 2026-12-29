@@ -3458,10 +3458,14 @@ async function saveCostData(
   apiUrl: string,
   apiKey: string,
   deadline: number,
+  claimEpoch?: number,
 ): Promise<void> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     "X-Agent-ID": cost.agentId,
+    ...(isolatedContext() && cost.taskId && claimEpoch !== undefined
+      ? { "X-Source-Task-Id": cost.taskId, "X-Task-Claim-Epoch": String(claimEpoch) }
+      : {}),
   };
   if (apiKey) {
     headers.Authorization = `Bearer ${apiKey}`;
@@ -7037,7 +7041,7 @@ export async function checkCompletedProcesses(
         // Cost and finish share one budget, including sessions aborted after task completion.
         const costSave =
           apiConfig && result.cost
-            ? saveCostData(result.cost, apiConfig.apiUrl, apiConfig.apiKey, deadline)
+            ? saveCostData(result.cost, apiConfig.apiUrl, apiConfig.apiKey, deadline, claimEpoch)
             : Promise.resolve();
         const credentialReport = credentialReports.then(async () => {
           if (apiConfig && credentialInfo && !serverTerminalStatus) {

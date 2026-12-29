@@ -16,6 +16,7 @@ import {
   insertSessionCost,
   refreshActiveSessionOnActivity,
   SessionCostConflictError,
+  SessionCostScopeError,
 } from "../be/db";
 import { isScriptRunToken } from "../be/users";
 import { recordSessionCost } from "../otel";
@@ -28,6 +29,7 @@ import {
   SessionCostSchema,
   SessionLogSchema,
 } from "../types";
+import { isolatedContext } from "../utils/context-mode";
 import { getRequestAuth } from "../utils/request-auth-context";
 import { scrubSecrets } from "../utils/secret-scrubber";
 import { bodyTask, route } from "./route-def";
@@ -414,6 +416,25 @@ export async function handleSessionData(
           (auth.tokenKind === "runtime" ||
             (auth.tokenKind === "agent" && !(await isScriptRunToken(auth.tokenId)))) &&
           auth.agentId === parsed.body.agentId));
+    const scoped = isolatedContext();
+    const epoch = req.headers["x-task-claim-epoch"];
+    if (
+      scoped &&
+      (!trustedWorker ||
+        (auth?.kind === "agent" &&
+          (!parsed.body.id ||
+            !parsed.body.taskId ||
+            req.headers["x-source-task-id"] !== parsed.body.taskId ||
+            typeof epoch !== "string" ||
+            !/^\d+$/.test(epoch) ||
+            parsed.body.harness !== "codex" ||
+            parsed.body.provider !== "codex" ||
+            parsed.body.harnessCostBilled ||
+            parsed.body.createdAt !== undefined)))
+    ) {
+      jsonError(res, "A scoped runner report is required.", 403);
+      return true;
+    }
     const hasAttribution =
       parsed.body.credentialKeyType != null ||
       parsed.body.credentialKeySuffix != null ||
@@ -486,32 +507,37 @@ export async function handleSessionData(
       );
       const { totalCostUsd, costSource } = recomputed;
 
-      const { cost, created } = await insertSessionCost({
-        credentialKeyType: parsed.body.credentialKeyType,
-        credentialKeySuffix: parsed.body.credentialKeySuffix,
-        harness: parsed.body.harness,
-        id: parsed.body.id,
-        sessionId: parsed.body.sessionId,
-        taskId: parsed.body.taskId || undefined,
-        agentId: parsed.body.agentId,
-        totalCostUsd,
-        inputTokens: rowInputTokens,
-        outputTokens: rowOutputTokens,
-        cacheReadTokens: rowCacheReadTokens,
-        cacheWriteTokens: rowCacheWriteTokens,
-        reasoningOutputTokens: parsed.body.reasoningOutputTokens ?? 0,
-        thinkingTokens: parsed.body.thinkingTokens ?? 0,
-        durationMs: parsed.body.durationMs ?? 0,
-        // Migration 063: pass null through honestly instead of faking a 1.
-        numTurns: parsed.body.numTurns ?? null,
-        model,
-        isError: parsed.body.isError ?? false,
-        costSource,
-        harnessCostUsd,
-        cacheWrite5mTokens: parsed.body.cacheWrite5mTokens,
-        cacheWrite1hTokens: parsed.body.cacheWrite1hTokens,
-        modelBreakdown: recomputed.modelBreakdown,
-      });
+      const { cost, created } = await insertSessionCost(
+        {
+          credentialKeyType: parsed.body.credentialKeyType,
+          credentialKeySuffix: parsed.body.credentialKeySuffix,
+          harness: parsed.body.harness,
+          id: parsed.body.id,
+          sessionId: parsed.body.sessionId,
+          taskId: parsed.body.taskId || undefined,
+          agentId: parsed.body.agentId,
+          totalCostUsd,
+          inputTokens: rowInputTokens,
+          outputTokens: rowOutputTokens,
+          cacheReadTokens: rowCacheReadTokens,
+          cacheWriteTokens: rowCacheWriteTokens,
+          reasoningOutputTokens: parsed.body.reasoningOutputTokens ?? 0,
+          thinkingTokens: parsed.body.thinkingTokens ?? 0,
+          durationMs: parsed.body.durationMs ?? 0,
+          // Migration 063: pass null through honestly instead of faking a 1.
+          numTurns: parsed.body.numTurns ?? null,
+          model,
+          isError: parsed.body.isError ?? false,
+          costSource,
+          harnessCostUsd,
+          cacheWrite5mTokens: parsed.body.cacheWrite5mTokens,
+          cacheWrite1hTokens: parsed.body.cacheWrite1hTokens,
+          modelBreakdown: recomputed.modelBreakdown,
+        },
+        scoped && auth?.kind === "agent"
+          ? { tokenId: auth.tokenId, runtimeId: auth.runtimeId, epoch: String(epoch) }
+          : undefined,
+      );
       if (created) {
         recordSessionCost({
           totalCostUsd,
@@ -533,6 +559,10 @@ export async function handleSessionData(
       }
       createSessionCostRoute.respond(res, 201, { success: true, cost });
     } catch (error) {
+      if (error instanceof SessionCostScopeError) {
+        jsonError(res, "Session cost does not match this worker claim.", 403);
+        return true;
+      }
       if (error instanceof SessionCostConflictError) {
         jsonError(res, error.message, 409);
         return true;

@@ -30,6 +30,18 @@ for (const task of rows) {
   assert.equal(task.output, `pilot-ok ${task.task}`);
   assert.equal(task.harness_provider, "codex");
   assert.equal(task.provider, "codex");
+  const costs = db.query("SELECT * FROM session_costs WHERE taskId=?").all(task.id);
+  if (!costs.length) process.exit(10); // Finish and cost submission run concurrently.
+  assert.equal(costs.length, 1);
+  const [cost] = costs;
+  assert.equal(cost.agentId, task.agentId);
+  assert.equal(cost.harness, "codex");
+  assert.equal(cost.model, "gpt-5.5");
+  assert.equal(cost.inputTokens, 1000);
+  assert.equal(cost.outputTokens, 100);
+  assert.equal(cost.costSource, "estimated");
+  assert.equal(cost.harnessCostUsd, null);
+  assert(cost.totalCostUsd > 0);
   const grants = db
     .query(`SELECT s.revokedAt,s.createdAt,c.root_id,c.member_id,c.claim_epoch,m.group_id
     FROM session_tokens s

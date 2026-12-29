@@ -9,6 +9,7 @@ export {
   type CreateSessionCostInput,
   insertSessionCost,
   SessionCostConflictError,
+  SessionCostScopeError,
 } from "./db/session-costs";
 
 import type { Database } from "bun:sqlite";

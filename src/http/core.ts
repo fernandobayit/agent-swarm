@@ -536,6 +536,8 @@ export async function handleCore(
         const permitted =
           (req.method === "POST" && ["api/agents", "ping", "close"].includes(endpoint)) ||
           (req.method === "GET" && endpoint === "api/poll") ||
+          // The cost handler checks the runner session and claim in the insert transaction.
+          (req.method === "POST" && req.url === "/api/session-costs") ||
           (req.method === "PUT" && endpoint === `api/agents/${auth.agentId}/credential-status`) ||
           (path[0] === "api" &&
             path[1] === "active-sessions" &&

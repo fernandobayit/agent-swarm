@@ -10,9 +10,15 @@ import {
   createAgent,
   createTaskExtended,
   createUser,
+  deleteActiveSession,
+  deleteBudget,
+  getDailySpendForAgent,
+  getDailySpendForUser,
   getDb,
   initDb,
+  insertActiveSession,
   insertTaskAttachment,
+  upsertBudget,
 } from "../be/db";
 import { moveSessionChains } from "../be/db/session-moves";
 import { ensureRbacSeedsSynced, setUserRoles } from "../be/rbac-roles";
@@ -30,6 +36,7 @@ import { handleCore } from "../http/core";
 import { handleMcp } from "../http/mcp";
 import { handlePoll } from "../http/poll";
 import { handleSessionContext } from "../http/session-context";
+import { handleSessionData } from "../http/session-data";
 import { handleSessions } from "../http/sessions";
 import { handleTasks } from "../http/tasks";
 import { getPathSegments, parseQueryParams } from "../http/utils";
@@ -62,6 +69,7 @@ const server = createServer(async (req, res) => {
     if (await handlePoll(req, res, p, q, req.headers["x-agent-id"] as string)) return;
     if (await handleMcp(req, res, {})) return;
     if (await handleTasks(req, res, p, q, req.headers["x-agent-id"] as string)) return;
+    if (await handleSessionData(req, res, p, q, req.headers["x-agent-id"] as string)) return;
     if (await handleSessionContext(req, res, p, q)) return;
     if (await handleSessions(req, res, p, q, undefined)) return;
     res.writeHead(404).end();
@@ -536,7 +544,7 @@ test("official runner exchanges its key before spawning Codex and revokes it on 
 
 test("runtime binding, stale claim, script credentials and ungrouped runner auto-finish", async () => {
   const agentId = (await createAgent({ name: "runtime-test", isLead: false, status: "idle" })).id;
-  const a = await task("shared/", undefined, agentId);
+  const a = await task("shared/", undefined, agentId, other);
   const apiKey = (await mintAgentToken(agentId)).plaintext;
   const trigger = (await pollForTrigger({
     agentId,
@@ -571,8 +579,49 @@ test("runtime binding, stale claim, script credentials and ungrouped runner auto
   const { plaintext } = (await issued.json()) as any;
   expect((await call(a.id, plaintext)).status).toBe(200);
   expect((await exchange(plaintext)).status).toBe(403);
+  const sessionId = crypto.randomUUID();
+  await insertActiveSession({
+    agentId,
+    taskId: a.id,
+    triggerType: "task_assigned",
+    runnerSessionId: sessionId,
+    runtimeInstanceId: runtimeId,
+  });
+  const report = (key: string, epoch: number) =>
+    fetch(`${base}/api/session-costs`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "X-Agent-ID": agentId,
+        "Content-Type": "application/json",
+        "X-Source-Task-Id": a.id,
+        "X-Task-Claim-Epoch": String(epoch),
+      },
+      body: JSON.stringify({
+        id: crypto.randomUUID(),
+        taskId: a.id,
+        agentId,
+        sessionId,
+        harness: "codex",
+        provider: "codex",
+        model: "gpt-5.5",
+        inputTokens: 1000,
+        outputTokens: 100,
+        totalCostUsd: 0.008,
+      }),
+    });
+  const epoch = trigger.task.claimEpoch;
+  expect((await report(apiKey, epoch)).status).toBe(403);
+  expect(
+    (await report((await mintRuntimeToken(agentId, crypto.randomUUID())).plaintext, epoch)).status,
+  ).toBe(403);
+  const accepted = await report(runtime, epoch);
+  expect(accepted.status).toBe(201);
+  expect(((await accepted.json()) as any).cost.costSource).toBe("pricing-table");
   getDb().run('UPDATE agent_tasks SET "claimEpoch"="claimEpoch"+1 WHERE id=?', [a.id]);
   expect((await call(a.id, plaintext)).status).toBe(403);
+  expect((await report(runtime, epoch + 1)).status).toBe(403);
+  await deleteActiveSession(a.id, agentId, sessionId);
   await ensureTaskFinished(
     { apiUrl: base, apiKey, agentId },
     "worker",
@@ -586,7 +635,7 @@ test("runtime binding, stale claim, script credentials and ungrouped runner auto
     Date.now() + 2000,
     trigger.task.claimEpoch + 1,
   );
-  const page = await view(a.id);
+  const page = await view(a.id, viewer);
   expect(
     page.notes.some((n: any) => n.scope === "session" && n.text.includes("runner output")),
   ).toBe(true);
@@ -624,5 +673,119 @@ test("scripts-only Codex surface and dynamic tool restrictions cannot be bypasse
     else process.env.SCRIPTS_ONLY_MCP = old;
     if (allow === undefined) delete process.env.SWARM_ENABLED_TOOLS;
     else process.env.SWARM_ENABLED_TOOLS = allow;
+  }
+});
+
+test("scoped Codex accounting is claim-bound, idempotent and feeds the requester gate", async () => {
+  const agentId = (await createAgent({ name: "cost-runner", isLead: false, status: "idle" })).id;
+  const a = await task("shared/costs/", undefined, agentId);
+  await enroll(a.id, a.key);
+  const running = await claim(agentId, a.id);
+  const sessionId = crypto.randomUUID();
+  await insertActiveSession({
+    agentId,
+    taskId: a.id,
+    triggerType: "task_assigned",
+    runnerSessionId: sessionId,
+  });
+  const body = {
+    id: crypto.randomUUID(),
+    taskId: a.id,
+    agentId,
+    sessionId,
+    provider: "codex",
+    harness: "codex",
+    model: "gpt-5.5",
+    estimated: true,
+    totalCostUsd: 0,
+    inputTokens: 1000,
+    outputTokens: 100,
+  };
+  const epoch = String(running.config.claimEpoch);
+  const post = async (
+    key = running.key,
+    report = body,
+    attempt = epoch,
+    source = report.taskId,
+    caller = agentId,
+  ) =>
+    (
+      await fetch(`${base}/api/session-costs`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${key}`,
+          "X-Agent-ID": caller,
+          "Content-Type": "application/json",
+          "X-Source-Task-Id": source,
+          "X-Task-Claim-Epoch": attempt,
+        },
+        body: JSON.stringify(report),
+      })
+    ).status;
+  const stranger = (await createAgent({ name: "other-runner", isLead: false, status: "idle" })).id;
+  const otherKey = (await mintAgentToken(stranger)).plaintext;
+  expect(await post(otherKey, body, epoch, a.id, stranger)).toBe(403);
+  expect(await post(otherKey, { ...body, agentId: stranger }, epoch, a.id, stranger)).toBe(403);
+  expect(await post(running.config.apiKey)).toBe(403);
+  expect(await post((await mintScriptRunToken(agentId, 60000)).plaintext)).toBe(403);
+  expect(await post(admin)).toBe(403);
+  expect(await post(running.key, body, "")).toBe(403);
+  expect(await post(running.key, body, "999")).toBe(403);
+  expect(await post(running.key, body, epoch, crypto.randomUUID())).toBe(403);
+  expect(await post(running.key, { ...body, sessionId: crypto.randomUUID() })).toBe(403);
+  const billed = { ...body, harnessCostBilled: true };
+  expect(await post(running.key, billed)).toBe(403);
+  for (const path of ["session-costs", "session-costs/summary", "budgets"]) {
+    expect(
+      (
+        await fetch(`${base}/api/${path}`, {
+          headers: { Authorization: `Bearer ${running.key}`, "X-Agent-ID": agentId },
+        })
+      ).status,
+    ).toBe(403);
+  }
+  await running.invoke("store-progress", { status: "completed", output: "done" });
+  await running.close();
+  expect(await post()).toBe(201);
+  expect(await post()).toBe(201);
+  await deleteActiveSession(a.id, agentId, sessionId);
+  expect(await post()).toBe(201);
+  expect(await post(running.key, { ...body, id: crypto.randomUUID() })).toBe(403);
+  const rows = getDb()
+    .query(
+      "SELECT c.id,c.agentId,c.costSource,c.harnessCostUsd,c.totalCostUsd,t.requestedByUserId FROM session_costs c JOIN agent_tasks t ON c.taskId=t.id WHERE t.id=?",
+    )
+    .all(a.id);
+  expect(rows).toEqual([
+    {
+      id: body.id,
+      agentId,
+      costSource: "estimated",
+      harnessCostUsd: null,
+      totalCostUsd: 0.008,
+      requestedByUserId: owner,
+    },
+  ]);
+  const day = new Date().toISOString().slice(0, 10);
+  expect(await getDailySpendForAgent(agentId, day)).toBe(0.008);
+  expect(await getDailySpendForUser(owner, day)).toBe(0.008);
+  const next = await task("shared/next/", undefined, agentId);
+  expect(await post(running.key, { ...body, taskId: next.id }, String(next.claimEpoch))).toBe(403);
+  await upsertBudget("user", owner, 0.001);
+  try {
+    const trigger = await pollForTrigger({
+      agentId,
+      apiKey: running.key,
+      apiUrl: base,
+      pollTimeout: 3000,
+      pollInterval: 10,
+      singlePoll: true,
+    });
+    expect(trigger).toMatchObject({ type: "budget_refused", cause: "user", userSpend: 0.008 });
+    expect(
+      getDb().query("SELECT status,claimEpoch FROM agent_tasks WHERE id=?").get(next.id),
+    ).toEqual({ status: "pending", claimEpoch: 0 });
+  } finally {
+    await deleteBudget("user", owner);
   }
 });

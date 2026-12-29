@@ -105,14 +105,54 @@ export interface CreateSessionCostInput {
 }
 
 export class SessionCostConflictError extends Error {}
+export class SessionCostScopeError extends Error {}
 
 /** Insert once. Existing session identity and attribution never change. */
 export async function insertSessionCost(
   input: CreateSessionCostInput,
+  worker?: { tokenId: string; runtimeId: string | null; epoch: string },
 ): Promise<{ cost: SessionCost; created: boolean }> {
   const repo = getStorage().repos.sessions;
   return getStorage().transaction(async () => {
     const id = input.id ?? crypto.randomUUID();
+    if (worker) {
+      if (!input.taskId || !input.id) throw new SessionCostScopeError();
+      // Finish and cost POST race. A finished task can still have a live
+      // runner session. Lock its claim, not its non-terminal status.
+      const { tasks, agents } = getStorage().repos;
+      const task = await tasks.lockTask(input.taskId);
+      if (
+        !task ||
+        task.agentId !== input.agentId ||
+        worker.epoch !== String(task.claimEpoch) ||
+        !(await repo.hasContextCostGrant(
+          input.taskId,
+          input.agentId,
+          worker.tokenId,
+          worker.runtimeId,
+        ))
+      )
+        throw new SessionCostScopeError();
+      const session = await agents.findActiveSessionByTask(input.taskId);
+      if (
+        !session ||
+        session.agentId !== input.agentId ||
+        session.runnerSessionId !== input.sessionId ||
+        (worker.runtimeId && session.runtimeInstanceId !== worker.runtimeId)
+      ) {
+        // A response lost after commit can be replayed after session cleanup.
+        // Never create a new charge once the runner session is gone.
+        const prior = await repo.findSessionCostById(id);
+        if (
+          !prior ||
+          prior.agentId !== input.agentId ||
+          prior.taskId !== input.taskId ||
+          prior.sessionId !== input.sessionId
+        )
+          throw new SessionCostScopeError();
+        return { cost: rowToSessionCost(prior), created: false };
+      }
+    }
     // Taskless triggers register a synthetic ID that has no task row.
     const active = await repo.findActiveSessionIdentity(input.sessionId);
     if (active && (active.agentId !== input.agentId || active.taskId !== (input.taskId ?? null))) {

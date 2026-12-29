@@ -64,6 +64,12 @@ The usual HTTP endpoint `POST /mcp` uses stateless requests in this profile. Bot
 
 `script-run` accepts only the built-in names above and their matching argument objects. For example, `{"name":"context-record","args":{"content":"Use metric units","scope":"group","kind":"decision"}}`. These are fixed server routines using the same task authorization and transaction as the direct tools. There is no source execution, catalog lookup or separate script bearer. Scripts-only mode exposes this entry point. With an explicit tool allowlist, permit both `script-run` and the target operation for a wrapper to work.
 
+## Runner usage reports
+
+The trusted Codex runner posts usage to `POST /api/session-costs` with its worker or runtime credential, `X-Source-Task-Id` and `X-Task-Claim-Epoch`. The server matches the authenticated agent, current claim, child credential issuance and active runner session. Task and script tokens cannot report usage. After session cleanup, only a replay of a recorded identity can return that record. Replays preserve the original totals. A first report lost before cleanup cannot be recovered by this path.
+
+The existing daily gate counts priced usage against the task requester. Codex token pricing is an estimate, not a provider invoice. Normal token counts use `pricing-table` when priced. The deterministic pilot explicitly marks its synthetic counts as `estimated`. The runner remains trusted to supply accurate token counts.
+
 ## Verify in a disposable environment
 
 Run `bun test src/tests/session-context.test.ts` with a writable temporary HOME. The suite uses SQLite, a local HTTP server, the MCP SDK, the official poller and Codex adapter, and a subprocess double in place of inference. For a manual check, start a separate API/UI and two Codex workers with synthetic data. Enable the profile on the API and both runners. Create two sessions in Alpha and one in Beta with the same dashboard owner. Join each explicitly, share one decision in Alpha, then delegate a task there. Check the child result in its parent, the decision in the other Alpha session and the absence of both in Beta. Reuse the same agent in Beta. Check that its previous token no longer works and its preamble omits Alpha. Do not use production volumes or credentials.

@@ -560,6 +560,12 @@ export type ContextNote = {
   payload: string;
 };
 export interface SessionsRepository {
+  hasContextCostGrant(
+    task: string,
+    agent: string,
+    parent: string,
+    runtime: string | null,
+  ): Promise<boolean>;
   contextRuntimeMatches(task: string, runtime: string): Promise<boolean>;
   bindContextToken(token: string, root: string): Promise<void>;
   validContextToken(token: string, root: string, member: string | null): Promise<boolean>;
@@ -1650,6 +1656,20 @@ export abstract class BaseSessionsRepository implements SessionsRepository {
            OR m.source_entity_id IN (SELECT id FROM task_attachments WHERE task_id = ${taskId}))`);
   }
 
+  // The runner revokes the child before reporting usage. This checks historical
+  // issuance by the authenticated parent, never reauthorizes the child.
+  async hasContextCostGrant(task: string, agent: string, parent: string, runtime: string | null) {
+    const issuer =
+      runtime === null
+        ? sql`s."parentTokenId"=${parent}`
+        : sql`s."parentRuntimeId"=${runtime} AND t.runtime_instance_id=${runtime}`;
+    return !!(await this.db.get(sql`SELECT c.token_id FROM session_context_tokens c
+      JOIN session_tokens s ON s.id=c.token_id
+      JOIN agent_tasks t ON t.id=s."taskId" AND t."agentId"=s."agentId"
+      WHERE t.id=${task} AND t."agentId"=${agent} AND s."scriptRun"=${false}
+      AND c.claim_epoch=t."claimEpoch" AND c.runtime_id IS NOT DISTINCT FROM t.runtime_instance_id
+      AND ${issuer} LIMIT 1`));
+  }
   async contextRuntimeMatches(task: string, runtime: string) {
     return !!(await this.db.get(
       sql`SELECT id FROM agent_tasks WHERE id=${task} AND runtime_instance_id=${runtime}`,
