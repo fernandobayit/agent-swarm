@@ -1,0 +1,99 @@
+# Standalone. Use scripts/context-pilot/pilot.py to validate the pins and provision
+# fresh credentials. No env_file, published API, shared workspace or model egress.
+name: ctxpilot-${PILOT_ID:?new pilot required}
+x-runner: &runner
+  image: ${PILOT_WORKER_IMAGE:?pinned fork worker required}
+  pull_policy: never
+  networks: [private]
+  depends_on:
+    api: {condition: service_healthy}
+  entrypoint:
+    - /bin/sh
+    - -ec
+    - |
+      export API_KEY="$$(cat /run/secrets/worker_token)"
+      test -n "$$API_KEY"
+      exec /docker-entrypoint.sh
+  configs:
+    - source: fixture
+      target: /pilot.mjs
+x-env: &runner-env
+  SESSION_GROUP_CONTEXT: "true"
+  HARNESS_PROVIDER: codex
+  MCP_BASE_URL: http://api:3013
+  DISABLE_TELEMETRY: "true"
+  ANONYMIZED_TELEMETRY: "false"
+  MULTI_RUNTIME_ENABLED: "false"
+  CRED_CHECK_DISABLE: "1"
+  AGENT_SWARM_CODEX_RUNNER_ARGV: '["/usr/local/bin/bun","/pilot.mjs"]'
+services:
+  api:
+    image: ${PILOT_API_IMAGE:?pinned fork API required}
+    pull_policy: never
+    networks: [private]
+    volumes: [data:/app/data]
+    secrets: [operator, encryption, bootstrap]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        export API_KEY="$$(cat /run/secrets/operator)"
+        export SECRETS_ENCRYPTION_KEY="$$(cat /run/secrets/encryption)"
+        export WEB_AUTH_BOOTSTRAP_TOKEN="$$(cat /run/secrets/bootstrap)"
+        test -n "$$API_KEY" && test -n "$$SECRETS_ENCRYPTION_KEY" && test -n "$$WEB_AUTH_BOOTSTRAP_TOKEN" || exit 1
+        exec /api-entrypoint.sh
+    environment:
+      DATABASE_PATH: /app/data/pilot.sqlite
+      WEB_AUTH_ORIGIN: http://localhost:18473
+      SESSION_GROUP_CONTEXT: "true"
+      ANONYMIZED_TELEMETRY: "false"
+      DISABLE_TELEMETRY: "true"
+      MULTI_RUNTIME_ENABLED: "false"
+      AGENT_FS_LOCAL_DIR: /app/data/files
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3013/health"]
+      interval: 4s
+      timeout: 3s
+      retries: 30
+  ui:
+    image: ${PILOT_UI_IMAGE:?pinned login UI required}
+    pull_policy: never
+    networks: [private, dashboard]
+    ports: ["127.0.0.1:18473:8080"]
+    depends_on:
+      api: {condition: service_healthy}
+  lead:
+    <<: *runner
+    environment:
+      <<: *runner-env
+      AGENT_ID: ${PILOT_LEAD_ID:?new lead required}
+      AGENT_ROLE: lead
+      AGENT_NAME: PilotLead
+    volumes: [lead-personal:/workspace/personal]
+    secrets:
+      - {source: lead-token, target: worker_token}
+  worker:
+    <<: *runner
+    environment:
+      <<: *runner-env
+      AGENT_ID: ${PILOT_WORKER_ID:?new worker required}
+      AGENT_ROLE: worker
+      AGENT_NAME: PilotWorker
+    volumes: [worker-personal:/workspace/personal]
+    secrets:
+      - {source: worker-token, target: worker_token}
+configs:
+  fixture: {file: ./scripts/context-pilot/codex-double.mjs}
+secrets:
+  operator: {file: "${PILOT_DIR:?}/operator"}
+  encryption: {file: "${PILOT_DIR:?}/encryption"}
+  bootstrap: {file: "${PILOT_DIR:?}/bootstrap"}
+  lead-token: {file: "${PILOT_DIR:?}/lead-token"}
+  worker-token: {file: "${PILOT_DIR:?}/worker-token"}
+networks:
+  private: {internal: true}
+  dashboard: {}
+volumes:
+  data: {}
+  lead-personal: {}
+  worker-personal: {}
