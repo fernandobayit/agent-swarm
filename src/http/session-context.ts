@@ -101,7 +101,7 @@ const file = route({
   },
 });
 
-async function resolve(auth: HttpRequestAuth | null, id: string) {
+export async function resolveContext(auth: HttpRequestAuth | null, id: string) {
   if (!auth || auth.page || (auth.kind !== "agent" && auth.kind !== "user")) return;
   const agent = auth.kind === "agent";
   if (
@@ -186,6 +186,7 @@ async function resolve(auth: HttpRequestAuth | null, id: string) {
     rootId: root.id,
     path,
     canEdit,
+    canDelegate: canEdit && (grant.grantsAll || grant.verbs.has("task.create.own")),
     canManage,
     canPublish,
     canJoin: !!path && canManage && !stored,
@@ -195,8 +196,8 @@ async function resolve(auth: HttpRequestAuth | null, id: string) {
     author: agent ? `agent/${auth.agentId}` : `user/${userId}`,
   };
 }
-type Context = NonNullable<Awaited<ReturnType<typeof resolve>>>;
-async function save(ctx: Context, input: z.infer<typeof action>) {
+export type Context = NonNullable<Awaited<ReturnType<typeof resolveContext>>>;
+export async function save(ctx: Context, input: z.infer<typeof action>) {
   const { repo, member, rootId } = ctx;
   if (!ctx.canEdit) return false;
   if (input.action === "join") {
@@ -275,18 +276,7 @@ async function page(ctx: Context, offset: number) {
       ? files.items.map((f) => ({ ...f, session: { id: f.session.id, title: null } }))
       : files.items,
     moreFiles: files.total > offset + 30,
-    notes: rows.slice(0, 30).map((n) => ({
-      ...JSON.parse(decryptSecret(n.payload, getEncryptionKey())),
-      id: n.id,
-      author: n.author,
-      created: n.created,
-      rootId: n.root_id,
-      scope: !n.root_id
-        ? "global"
-        : n.member_id && ctx.members.includes(n.member_id)
-          ? "group"
-          : "session",
-    })),
+    notes: decodeNotes(ctx, rows),
   });
 }
 export async function handleSessionContext(
@@ -308,7 +298,10 @@ export async function handleSessionContext(
   const auth = getRequestAuth(req);
   const run = <T>(id: string, callback: (ctx: Context) => Promise<T>) =>
     getStorage().transaction(async () => {
-      const ctx = await resolve(auth, id);
+      const ctx = await resolveContext(auth, id);
+      const epoch = req.headers["x-task-claim-epoch"];
+      if (ctx?.agent && epoch !== undefined && epoch !== String(ctx.task.claimEpoch ?? 0))
+        return null;
       return ctx ? callback(ctx) : null;
     });
   if (write.match(req.method, path)) {
@@ -340,4 +333,22 @@ export async function handleSessionContext(
     return sendDownload(res, attachment);
   }
   return deny();
+}
+
+export function decodeNotes(
+  ctx: Context,
+  rows: Awaited<ReturnType<Context["repo"]["contextNotes"]>>,
+) {
+  return rows.slice(0, 30).map((n) => ({
+    ...JSON.parse(decryptSecret(n.payload, getEncryptionKey())),
+    id: n.id,
+    author: n.author,
+    created: n.created,
+    rootId: n.root_id,
+    scope: !n.root_id
+      ? "global"
+      : n.member_id && ctx.members.includes(n.member_id)
+        ? "group"
+        : "session",
+  }));
 }

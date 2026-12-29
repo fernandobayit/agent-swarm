@@ -224,7 +224,7 @@ import {
   type ResumeSessionResolution,
   resolveResumeSession,
 } from "./resume-session.ts";
-import { scopedRecall } from "./scoped-context";
+import { bindHarnessContext } from "./scoped-context";
 // Side-effect import: registers runner trigger/resumption templates
 import "./templates.ts";
 import {
@@ -5068,8 +5068,8 @@ async function fetchRelevantMemories(
   contextKey?: string,
 ): Promise<string | null> {
   try {
-    if (isolatedContext())
-      return taskId ? await scopedRecall(apiUrl, apiKey, agentId, taskId) : null;
+    // Bound at spawn after the task has been claimed, with the harness token.
+    if (isolatedContext()) return null;
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       "X-Agent-ID": agentId,
@@ -5829,6 +5829,9 @@ export async function spawnProviderProcess(
     ...withSpanContext(sessionSpan, () => buildOtelTraceparentEnv(freshEnv)),
   };
 
+  if (isolatedContext() && (!realTaskId || adapter.name !== "codex"))
+    throw Error("Scoped workers require a claimed Codex task");
+  const releaseContext = isolatedContext() ? await bindHarnessContext(config) : undefined;
   const session = await withSpanContext(sessionSpan, () =>
     withSpan(
       "worker.session.create",
@@ -5870,7 +5873,10 @@ export async function spawnProviderProcess(
         "agentswarm.session.additional_args_count": opts.additionalArgs?.length ?? 0,
       },
     ),
-  );
+  ).catch(async (error) => {
+    await releaseContext?.();
+    throw error;
+  });
   const initialModelReport = buildLatestModelReport({
     model,
     taskModel: reportTaskModel,
@@ -6423,8 +6429,9 @@ export async function spawnProviderProcess(
   // Create promise that handles completion
   let completion: Promise<ProviderResult>;
   try {
-    completion = session.waitForCompletion();
+    completion = session.waitForCompletion().finally(releaseContext);
   } catch (error) {
+    await releaseContext?.();
     clearInterval(eventFlushTimer);
     closeActiveToolSpans("error");
     sessionSpan.end();

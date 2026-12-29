@@ -34,6 +34,7 @@ import {
 import { enqueueAdmissionRow } from "../be/rbac-audit";
 import { getUserGrant } from "../be/rbac-roles";
 import { syncTelemetryEnabled } from "../be/telemetry-enable";
+import { registrationCredential } from "../be/worker-credentials";
 import {
   initBitbucket,
   isBitbucketEnabled,
@@ -512,8 +513,49 @@ export async function handleCore(
       (path.length === 3 || path.length === 4);
     // Gate before the public route shortcut, MCP transports and extension bridges.
     // A task token is not a general agent identity. Unknown endpoints fail closed.
-    const restricted =
-      auth?.kind === "agent" && (!context || auth.tokenKind !== "task" || !auth.taskId);
+    const scopedMcp =
+      req.url === "/mcp" &&
+      req.method === "POST" &&
+      auth?.kind === "agent" &&
+      auth.tokenKind === "task" &&
+      !!auth.taskId;
+    let restricted = false;
+    if (auth?.kind === "agent") {
+      if (auth.tokenKind === "task") {
+        restricted = !auth.taskId || (!context && !scopedMcp);
+      } else {
+        const endpoint = path.join("/");
+        const lifecycle =
+          path[0] === "api" &&
+          path[1] === "tasks" &&
+          ((path.length === 3 && req.method === "GET") ||
+            (path.length === 4 &&
+              req.method === "POST" &&
+              ["progress", "finish"].includes(path[3]!)));
+        const own = lifecycle ? await getTaskById(path[2]!) : null;
+        const permitted =
+          (req.method === "POST" && ["api/agents", "ping", "close"].includes(endpoint)) ||
+          (req.method === "GET" && endpoint === "api/poll") ||
+          (req.method === "PUT" && endpoint === `api/agents/${auth.agentId}/credential-status`) ||
+          (path[0] === "api" &&
+            path[1] === "active-sessions" &&
+            ((req.method === "POST" && path.length === 2) ||
+              (req.method === "DELETE" &&
+                (path.length === 3 || (path.length === 4 && path[2] === "by-task"))) ||
+              (req.method === "PUT" &&
+                path.length === 4 &&
+                ["heartbeat", "provider-session"].includes(path[2]!)))) ||
+          (req.method === "POST" && endpoint === "api/sessions/tokens") ||
+          (req.method === "DELETE" &&
+            path.length === 4 &&
+            endpoint.startsWith("api/sessions/tokens/")) ||
+          (own?.agentId === auth.agentId &&
+            own.status === "in_progress" &&
+            (!auth.runtimeId ||
+              (await getStorage().repos.sessions.contextRuntimeMatches(own.id, auth.runtimeId))));
+        restricted = !permitted || !(await registrationCredential(auth));
+      }
+    }
     const legacy =
       path[0] === "api" &&
       ["memory", "db-query", "mcp-bridge", "concurrent-context", "logs"].includes(path[1] ?? "");
@@ -531,7 +573,7 @@ export async function handleCore(
     if (
       restricted ||
       legacy ||
-      path[0] === "mcp" ||
+      (path[0] === "mcp" && !scopedMcp) ||
       path[0] === "mcp-user" ||
       isExtensionBearer(extractBearer(req))
     ) {

@@ -415,7 +415,12 @@ export async function resolveCodexAuthMode(
   // to the correct pool key (codex_oauth_<slot>) instead of always slot 0.
   const slot = config.codexSlot ?? 0;
   const isPoolSlot = config.codexSlot !== undefined;
-  if (config.apiUrl && config.apiKey && (currentMode !== "chatgpt" || isPoolSlot)) {
+  if (
+    config.env?.SESSION_GROUP_CONTEXT !== "true" &&
+    config.apiUrl &&
+    config.apiKey &&
+    (currentMode !== "chatgpt" || isPoolSlot)
+  ) {
     let oauthCreds: Awaited<ReturnType<typeof getValidCodexOAuth>> = null;
     try {
       oauthCreds = await getValidCodexOAuth(config.apiUrl, config.apiKey, slot);
@@ -535,7 +540,12 @@ export async function buildCodexConfig(
   };
 
   // (3) Installed MCP servers — fetched from the API. Non-fatal on failure.
-  if (config.apiUrl && config.apiKey && config.agentId) {
+  if (
+    config.env?.SESSION_GROUP_CONTEXT !== "true" &&
+    config.apiUrl &&
+    config.apiKey &&
+    config.agentId
+  ) {
     try {
       const res = await fetch(
         `${config.apiUrl}/api/agents/${config.agentId}/mcp-servers?resolveSecrets=true`,
@@ -2419,7 +2429,8 @@ class CodexSubprocessSession implements ProviderSession {
       skillsDir,
     };
 
-    const apiKey = getApiKey();
+    const scoped = config.env?.SESSION_GROUP_CONTEXT === "true";
+    const apiKey = scoped ? config.apiKey : getApiKey();
     const providerKeys: Record<string, string> = {};
     for (const keyVar of ["OPENAI_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY"]) {
       const value = config.env?.[keyVar] ?? process.env[keyVar];
@@ -2443,6 +2454,7 @@ class CodexSubprocessSession implements ProviderSession {
           ...(apiKey ? { AGENT_SWARM_API_KEY: apiKey, API_KEY: apiKey } : {}),
           // Embedding / summarization paths read these:
           ...providerKeys,
+          ...(scoped ? { SESSION_GROUP_CONTEXT: "true", SKIP_SESSION_SUMMARY: "true" } : {}),
           ...(process.env.CODEX_PATH_OVERRIDE
             ? { CODEX_PATH_OVERRIDE: process.env.CODEX_PATH_OVERRIDE }
             : {}),

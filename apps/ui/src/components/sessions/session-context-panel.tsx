@@ -133,6 +133,10 @@ function ContextForm({ id }: { id: string }) {
         <p className="break-all font-medium">
           {data.path ?? "No eligible group"} · {data.groupId ? "Sharing enabled" : "Session only"}
         </p>
+        <p className="text-muted-foreground">
+          Codex saves completed answers in this session. Only group notes and deliveries are shared
+          with other joined sessions. Changing membership ends the current agent’s context access.
+        </p>
         {data.canJoin && (
           <>
             <p>

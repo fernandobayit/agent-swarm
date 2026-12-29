@@ -20,7 +20,10 @@ import {
   isTerminalTaskStatus,
   SUPERSEDED_WORKFLOW_TASK_REASON,
 } from "../../../types";
+import { isolatedContext } from "../../../utils/context-mode";
 import { scrubSecrets } from "../../../utils/secret-scrubber";
+import { encryptSecret, getEncryptionKey } from "../../crypto";
+import { getSessionRoot } from "../../session-shares";
 import { getStorage } from "../../storage";
 import { emitTaskStarted } from "../../task-lifecycle-events";
 import { publishWorkerNudge } from "../../worker-nudges";
@@ -497,6 +500,33 @@ export async function completeTask(
       );
     }
     if (completed) {
+      // Inside the guarded terminal transition, including runner auto-finish.
+      // A completion is never a group publication, even for research tasks.
+      if (
+        isolatedContext() &&
+        oldTask.requestedByUserId &&
+        oldTask.agentId &&
+        scrubbedOutput &&
+        (options?.statusKind === "agent" || options?.statusKind === "runner")
+      ) {
+        const root = await getSessionRoot(id);
+        if (root && root.requestedByUserId === oldTask.requestedByUserId) {
+          await getStorage().repos.sessions.addContextNote({
+            id: crypto.randomUUID(),
+            root_id: root.id,
+            member_id: null,
+            created: finishedAt,
+            author: `agent/${oldTask.agentId}`,
+            payload: encryptSecret(
+              JSON.stringify({
+                kind: "memory",
+                text: `Completed ${id}: ${scrubbedOutput.slice(0, 3800)}`,
+              }),
+              getEncryptionKey(),
+            ),
+          });
+        }
+      }
       await linkTaskOutput(id, completed.output);
       await dependencies.reconcileTaskPullRequestAttachments(id, completed.agentId, [
         completed.output,

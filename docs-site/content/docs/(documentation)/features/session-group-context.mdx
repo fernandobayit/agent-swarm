@@ -5,12 +5,12 @@ description: Share selected decisions, memories and agent deliveries while keepi
 
 ## Enable on an isolated deployment
 
-This is an opt-in restricted profile. Keep the default off for general-purpose swarms that depend on MCP, credentialed scripts or runtime-token workers. Enabling it changes access for the **whole deployment**, including ungrouped tasks. Use a separate database, volumes, worker identities and encryption key. Back up the database and key together. Never mix old and new API replicas or workers.
+This is an opt-in restricted profile. Use the official Codex runner with user-owned dashboard sessions. Keep the default off for installations that need other harnesses, arbitrary scripts, external MCP servers or ownerless automations. Enabling it changes access for the **whole deployment**, including ungrouped tasks. Use a separate database, volumes, worker identities and encryption key. Back up the database and key together. Never mix old and new API replicas or workers.
 
 - Set `SESSION_GROUP_CONTEXT=true` in the startup environment of the API and trusted runner processes. Recreate all processes together. An unset flag keeps the existing behavior and disables the context routes.
 - Optionally set `CONTEXT_PUBLISHERS` on the API to comma-separated Swarm user IDs. No publisher is allowed by default. A listed publisher must also hold full administrative grants and own the session. These deployment settings cannot be edited in Swarm config.
 - Use local login or an authenticated user token. Operator keys are privileged infrastructure credentials. The context endpoints reject operator, page, runtime, unbound agent and script identities. Keep all such credentials out of untrusted processes.
-- Migration 478 adds empty SQLite/Postgres tables. It never classifies old conversation text, vector results, summaries, files or memory entries by guessing from paths. Notes are encrypted using the existing secrets key. Key loss prevents decryption. Membership, author, source IDs and timestamps remain metadata.
+- Migration 478 adds empty SQLite/Postgres tables. Migration 479 pins task tokens to the claim epoch and runtime. Tokens issued before 479 have no epoch and must be reissued. It never classifies old conversation text, vector results, summaries, files or memory entries by guessing from paths. Notes are encrypted using the existing secrets key. Key loss prevents decryption. Membership, author, source IDs and timestamps remain metadata.
 
 ## Use Sessions
 
@@ -38,12 +38,40 @@ A session owner can choose **Join group and share deliveries** inside a user-cre
 {"action":"global","kind":"memory","text":"Approved company convention","confirm":"PUBLISH TO COMPANY"}
 ```
 
-The trusted control plane issues task tokens through the existing session-token route. Each is pinned at issuance to a root and its current membership. Mint a fresh token after enrollment or withdrawal. Every context operation verifies the task ID, current assignment and live status, root, owner, key and binding. Lead status gives no override. Child creation inherits the parent's key even if a caller supplies another key. A task may read only its own short ancestor history (up to four turns), session notes, eligible group context and authorized company knowledge. It cannot join, leave or publish globally. The trusted runner requests a 15-second task token for bounded pre-task recall. If this fails it skips recall. The prompt is limited to 10,000 characters. Ordinary provider resume, filesystem state and previously supplied context are outside this guarantee.
+## Codex worker lifecycle
+
+Use a trusted, dedicated runner with `HARNESS_PROVIDER=codex`, a worker token for its own agent, and provider credentials supplied to the worker at startup. Configure the same harness on the agent row. For a first test use a single runtime per agent, a clean home and a local provider key. The runner cannot fetch secret config with the restricted worker token. A 403 on config reload is expected in this setup. Never put the operator key in a model prompt, repository or user-provided script. Use a direct trusted API URL.
+
+1. The runner registers, reports readiness and claims work with `GET /api/poll`. It is trusted across projects. Agent and runtime credentials may coordinate their own active work and mint a task credential. Script credentials cannot do this. A pool runtime needs a matching task placement.
+2. Immediately before creating a Codex session the runner exchanges its credential at `POST /api/sessions/tokens`. The same task token supplies the initial context and the Codex subprocess's Swarm API key and MCP headers. Missing authorization or unavailable context stops startup. The runner requests revocation on exit or failed startup. The expiry ceiling is 24 hours or the parent credential's earlier expiry.
+3. The server checks the assigned task, root, owner, membership, claim epoch, runtime and requester permissions. Changing membership requires a new token. MCP requires an in-progress task and its matching source header. Lead status gives no override. Completed, reassigned or reclaimed tasks cannot continue with the old credential.
+4. Each fresh prompt gets up to four ancestor turns, excerpts of up to three notes per scope from the newest 30 authorized notes, and up to six delivery references. The data budget is 10,000 characters. Download eligible bytes via the context route above using the **current task** ID and attachment ID. No provider resume is needed.
+5. A successful agent or runner completion with output saves a scrubbed, encrypted excerpt (up to 3,800 output characters) in the private session in the same guarded transaction. The normal runner finish endpoint also handles a model that exits without calling MCP. Group learning requires an explicit group choice and active membership. Failure text and transcripts do not become group knowledge.
+
+### Task-bound MCP
+
+The usual HTTP endpoint `POST /mcp` uses stateless requests in this profile. Both discovery and execution check the caller. The following operations have deliberately smaller argument schemas. Unknown arguments, arbitrary target roots, namespace paths and user overrides are rejected.
+
+| Tool | Use | Built-in script name |
+| --- | --- | --- |
+| `get-swarm` | Agent IDs, names and lead flags | `context-agents` |
+| `get-task-details` | Current task only | — |
+| `send-task` | Give `agentId` and `task`. The child inherits parent, requester and key. | `context-delegate` |
+| `get-tasks` | Up to 50 direct children with progress and result excerpts | `context-children` |
+| `memory-search` | Case-insensitive literal `query` over permitted notes. Pass `nextOffset` as `offset` for another page. Each call scans up to 300 records and returns up to ten matches. | `context-recall` |
+| `memory-store` | Give `content`, optional `kind` (memory or decision), and `scope` (session by default or group). | `context-record` |
+| `store-progress` | Progress, completed output or failure reason. Optional `learning` accepts text and scope. | `context-progress` |
+
+`script-run` accepts only the built-in names above and their matching argument objects. For example, `{"name":"context-record","args":{"content":"Use metric units","scope":"group","kind":"decision"}}`. These are fixed server routines using the same task authorization and transaction as the direct tools. There is no source execution, catalog lookup or separate script bearer. Scripts-only mode exposes this entry point. With an explicit tool allowlist, permit both `script-run` and the target operation for a wrapper to work.
+
+## Verify in a disposable environment
+
+Run `bun test src/tests/session-context.test.ts` with a writable temporary HOME. The suite uses SQLite, a local HTTP server, the MCP SDK, the official poller and Codex adapter, and a subprocess double in place of inference. For a manual check, start a separate API/UI and two Codex workers with synthetic data. Enable the profile on the API and both runners. Create two sessions in Alpha and one in Beta with the same dashboard owner. Join each explicitly, share one decision in Alpha, then delegate a task there. Check the child result in its parent, the decision in the other Alpha session and the absence of both in Beta. Reuse the same agent in Beta. Check that its previous token no longer works and its preamble omits Alpha. Do not use production volumes or credentials.
 
 ## Compatibility and limits
 
-This profile deliberately restricts agent credentials to the scoped API. Ordinary agent/runtime-token polling, tool execution, direct task lists, general downloads and token minting with those credentials are unavailable. A trusted operator-controlled runner is required for the recall path. Do not expose its operator key to the model. Use a dedicated sandbox when testing. Existing worker containers sharing a home directory, repo, agent-fs credential or control-plane key cannot provide strong tenant isolation.
+The flag is deployment-wide. When off, existing worker and MCP behavior remains available. When on, ungrouped owned sessions use the same Codex lifecycle with private notes and authorized company knowledge. A folder alone never grants group access. Other harnesses, taskless triggers, offer review, general scheduling, ownerless sessions, pool OAuth refresh in the subprocess, external integrations and the full catalog of tools are outside this profile. Use direct assignments and local provider credentials. The agent roster is shared. Delegating to another registered worker authorizes that worker for this child.
 
-The profile denies HTTP and standalone stdio MCP, the MCP bridge, unrestricted DB queries, concurrent-context summaries, aggregate logs, direct agent-fs proxy and key routes, and new signed download URLs. API-side credentialed script runs, including scheduled dreaming and evaluation scripts, are disabled. Legacy memory HTTP, automatic completion writes, learning promotion, provider summary hooks, sibling injection by context key, memory rating and embedding maintenance are suppressed. Scoped notes never enter legacy full-text, graph or vector stores. Historical data stays in place. Returning to the old profile restores its broader access, including legacy memory. Stop every process and reassess access before switching profiles.
+General HTTP/stdio MCP, the MCP bridge, generic credentialed scripts, unrestricted database queries, aggregate logs, concurrent-context summaries, raw agent-fs, new signed URLs and legacy memory HTTP remain unavailable. Automatic promotion, provider summary hooks, cross-session sibling injection, dreaming, rating and legacy embedding maintenance remain suppressed. Scoped retrieval uses encrypted notes and text search without graph or vector indexing. Old memory remains intact. Drain workers, revoke outstanding credentials and reassess access before switching profiles.
 
-The feature is an application-level boundary. It does not isolate host or worker filesystems, raw database access, external services, existing signed links, shared provider accounts, privileged operator actions, external integrations, direct tool subprocesses or information an authorized person or agent copies manually. Separate these resources before handling confidential data.
+This is application-level context separation. It cannot isolate a shared filesystem, process environment, provider home, external account, privileged runner, direct database access, existing signed links, local tools or information deliberately copied by authorized people or agents. Use separate infrastructure for mutually untrusted workloads.

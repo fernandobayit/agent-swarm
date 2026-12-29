@@ -13,6 +13,7 @@ import {
   parseTaskToolManifest,
   selectTaskTools,
 } from "@/utils/task-tool-manifest";
+import { isolatedContext } from "../utils/context-mode";
 import { MCP_BODY_ANSWERED, readMcpBody } from "./mcp-body";
 
 export type McpTransportActivity = Record<string, number>;
@@ -201,6 +202,10 @@ export async function handleMcp(
   if (req.method === "POST") {
     const body = await readMcpBody(req, res);
     if (body === MCP_BODY_ANSWERED) return true;
+    if (isolatedContext()) {
+      const { handleContextMcp } = await import("./context-mcp");
+      return handleContextMcp(req, res, body);
+    }
     const rpc = body as { method?: unknown; id?: unknown } | null;
 
     if (!sessionId && rpc?.method === "server/discover") {

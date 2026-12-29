@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
   closeDb,
   createAgent,
@@ -15,12 +17,24 @@ import {
 import { moveSessionChains } from "../be/db/session-moves";
 import { ensureRbacSeedsSynced, setUserRoles } from "../be/rbac-roles";
 import { setSessionShares } from "../be/session-shares";
-import { mintAgentToken, mintSessionToken, mintToken } from "../be/users";
-import { scopedRecall } from "../commands/scoped-context";
+import {
+  mintAgentToken,
+  mintRuntimeToken,
+  mintScriptRunToken,
+  mintSessionToken,
+  mintToken,
+} from "../be/users";
+import { ensureTaskFinished, pollForTrigger, spawnProviderProcess } from "../commands/runner";
+import { bindHarnessContext, scopedRecall } from "../commands/scoped-context";
 import { handleCore } from "../http/core";
+import { handleMcp } from "../http/mcp";
+import { handlePoll } from "../http/poll";
 import { handleSessionContext } from "../http/session-context";
 import { handleSessions } from "../http/sessions";
+import { handleTasks } from "../http/tasks";
 import { getPathSegments, parseQueryParams } from "../http/utils";
+import { buildCodexConfig, CodexAdapter } from "../providers/codex-adapter";
+import type { ProviderSessionConfig } from "../providers/types";
 import { listenOnFreePort } from "./test-net";
 
 const dir = mkdtempSync(join(tmpdir(), "group-context-"));
@@ -45,6 +59,9 @@ const server = createServer(async (req, res) => {
     if (await handleCore(req, res, undefined, op)) return;
     const p = getPathSegments(req.url ?? ""),
       q = parseQueryParams(req.url ?? "");
+    if (await handlePoll(req, res, p, q, req.headers["x-agent-id"] as string)) return;
+    if (await handleMcp(req, res, {})) return;
+    if (await handleTasks(req, res, p, q, req.headers["x-agent-id"] as string)) return;
     if (await handleSessionContext(req, res, p, q)) return;
     if (await handleSessions(req, res, p, q, undefined)) return;
     res.writeHead(404).end();
@@ -146,7 +163,7 @@ test("private history, group opt-in, live child capability, global release and r
   expect((await view(sibling.id, viewer)).notes).toHaveLength(2);
   await share(a.id, false);
   expect((await view(sibling.id, viewer)).notes).toHaveLength(1);
-  const recall = await scopedRecall(base, op, worker, child.id);
+  const recall = await scopedRecall(base, child.id, token);
   expect(recall).toContain("decision A");
   expect(recall).not.toContain("only A");
   expect(recall).not.toContain(a.task);
@@ -319,5 +336,293 @@ test("strict mode closes unscoped retrieval, raw file access and automatic publi
     expect(
       (await fetch(base + path, { headers: { Authorization: `Bearer ${admin}` } })).status,
     ).toBe(403);
+  }
+});
+
+async function claim(agentId: string, taskId: string, existing?: string) {
+  const key = existing ?? (await mintAgentToken(agentId)).plaintext;
+  const trigger = (await pollForTrigger({
+    agentId,
+    apiKey: key,
+    apiUrl: base,
+    harnessProvider: "codex",
+    pollTimeout: 3000,
+    pollInterval: 10,
+    singlePoll: true,
+  })) as any;
+  expect(trigger?.taskId).toBe(taskId);
+  expect(trigger.task.status).toBe("in_progress");
+  const config = {
+    apiUrl: base,
+    apiKey: key,
+    agentId,
+    taskId,
+    claimEpoch: trigger.task.claimEpoch,
+    prompt: trigger.task.task,
+    systemPrompt: "",
+    env: { API_KEY: key, AGENT_SWARM_API_KEY: key },
+  } as ProviderSessionConfig;
+  const release = await bindHarnessContext(config);
+  expect(JSON.stringify(config)).not.toContain(key);
+  expect(config.env?.API_KEY).toBe(config.apiKey);
+  const settings = (await buildCodexConfig(config, "gpt-5", () => {})) as any;
+  const mcp = settings.mcp_servers["agent-swarm"];
+  expect(Object.keys(settings.mcp_servers)).toEqual(["agent-swarm"]);
+  const client = new Client({ name: "codex-test", version: "1" });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(mcp.url), {
+      requestInit: { headers: mcp.http_headers },
+    }),
+  );
+  const invoke = async (name: string, args: Record<string, unknown> = {}, denied = false) => {
+    const result = await client.callTool({ name, arguments: args });
+    expect(!!result.isError).toBe(denied);
+    if (!denied) return JSON.parse((result.content as any)[0].text);
+  };
+  return {
+    client,
+    key,
+    config,
+    invoke,
+    close: async () => {
+      await client.close();
+      await release();
+    },
+  };
+}
+
+test("Codex poll, task credential, scoped MCP scripts, delegation, completion and revocation", async () => {
+  const boss = (await createAgent({ name: "isolated-lead", isLead: true, status: "idle" })).id;
+  const helper = (await createAgent({ name: "isolated-helper", isLead: false, status: "idle" })).id;
+  const a = await task("shared/alpha/", undefined, boss);
+  const sibling = await task(a.key);
+  const b = await task("shared/beta/");
+  await enroll(a.id, a.key);
+  await enroll(sibling.id, sibling.key);
+  const bg = await enroll(b.id, b.key);
+  await call(b.id, admin, note("group", "beta-hidden", bg));
+  const parent = await claim(boss, a.id);
+  expect(parent.config.prompt).not.toContain("beta-hidden");
+  expect((await parent.client.listTools()).tools.map((t) => t.name)).toContain("store-progress");
+  await parent.invoke("get-task-details", { taskId: b.id }, true);
+  await parent.invoke("send-task", { task: "bad", agentId: helper, parentTaskId: b.id }, true);
+  await parent.invoke(
+    "script-run",
+    { name: "context-record", args: { content: "bad", scope: "global" } },
+    true,
+  );
+  await parent.invoke(
+    "script-run",
+    { source: "arbitrary", name: "context-record", args: { content: "bad" } },
+    true,
+  );
+  await parent.invoke("script-run", {
+    name: "context-record",
+    args: { content: "alpha-shared", scope: "group" },
+  });
+  await parent.invoke("memory-store", { content: "private-root" });
+  const child = await parent.invoke("send-task", { task: "child work", agentId: helper });
+  const sub = await claim(helper, child.taskId);
+  expect(sub.config.prompt).toContain("alpha-shared");
+  expect(sub.config.prompt).toContain("private-root");
+  expect(sub.config.prompt).not.toContain("beta-hidden");
+  expect((await sub.invoke("memory-search", { query: "BETA-HIDDEN" })).notes).toHaveLength(0);
+  expect(
+    (await sub.invoke("script-run", { name: "context-recall", args: { query: "ALPHA-shared" } }))
+      .notes,
+  ).toHaveLength(1);
+  await sub.invoke("store-progress", { taskId: a.id, status: "completed" }, true);
+  await sub.invoke("store-progress", { progress: "doing" });
+  expect((await parent.invoke("get-tasks"))[0].progress).toBe("doing");
+  await sub.invoke("store-progress", {
+    status: "completed",
+    output: "private-child-result",
+    learning: { text: "shared-rule", scope: "group" },
+  });
+  expect((await call(child.taskId, sub.config.apiKey)).status).toBe(403);
+  expect(
+    (await parent.invoke("memory-search", { query: "private-child-result" })).notes,
+  ).toHaveLength(1);
+  expect(
+    (await parent.invoke("get-tasks")).some((t: any) => t.output === "private-child-result"),
+  ).toBe(true);
+  await sub.close();
+  await parent.invoke("store-progress", { status: "completed", output: "private-final" });
+  await parent.close();
+  const visible = JSON.stringify(await view(sibling.id));
+  expect(visible).toContain("shared-rule");
+  expect(visible).not.toContain("private-child-result");
+  expect(visible).not.toContain("private-root");
+  expect(visible).not.toContain("private-final");
+  expect(JSON.stringify(await view(b.id))).not.toContain("shared-rule");
+  // Same agent and parent credential, different project on the very next poll.
+  const next = await task(b.key, undefined, helper);
+  await enroll(next.id, b.key);
+  const reused = await claim(helper, next.id, sub.key);
+  expect(reused.config.prompt).toContain("beta-hidden");
+  expect(reused.config.prompt).not.toContain("alpha-shared");
+  expect(reused.config.prompt).not.toContain("private-child-result");
+  expect((await reused.invoke("memory-search", { query: "shared-rule" })).notes).toHaveLength(0);
+  expect((await call(next.id, sub.config.apiKey)).status).toBe(401);
+  await reused.invoke("store-progress", { status: "completed", output: "beta result" });
+  await reused.close();
+});
+
+test("official runner exchanges its key before spawning Codex and revokes it on exit", async () => {
+  const agentId = (await createAgent({ name: "runner-test", isLead: false, status: "idle" })).id;
+  const a = await task("shared/project-a/", undefined, agentId);
+  const peer = await task(a.key);
+  const b = await task("shared/project-b/");
+  await enroll(a.id, a.key);
+  await call(peer.id, admin, note("group", "accepted-knowledge", await enroll(peer.id, peer.key)));
+  await call(b.id, admin, note("group", "other-project-data", await enroll(b.id, b.key)));
+  const apiKey = (await mintAgentToken(agentId)).plaintext;
+  const trigger = (await pollForTrigger({
+    agentId,
+    apiKey,
+    apiUrl: base,
+    harnessProvider: "codex",
+    pollTimeout: 3000,
+    pollInterval: 10,
+    singlePoll: true,
+  })) as any;
+  expect(trigger?.taskId).toBe(a.id);
+  const vars = {
+    AGENT_SWARM_CODEX_RUNNER_ARGV: JSON.stringify([
+      process.execPath,
+      join(import.meta.dir, "fixtures/context-codex.ts"),
+    ]),
+    CODEX_PATH_OVERRIDE: process.execPath,
+    OPENAI_API_KEY: "synthetic",
+    HOME: dir,
+  };
+  const original = Object.keys(vars).map((k) => [k, process.env[k]] as const);
+  try {
+    Object.assign(process.env, vars);
+    const running = await spawnProviderProcess(
+      new CodexAdapter(),
+      {
+        agentId,
+        apiKey,
+        apiUrl: base,
+        role: "worker",
+        harnessProvider: "codex",
+        taskId: a.id,
+        claimEpoch: trigger.task.claimEpoch,
+        prompt: a.task,
+        logFile: join(dir, "codex.log"),
+        cwd: dir,
+        runnerSessionId: crypto.randomUUID(),
+        iteration: 1,
+      },
+      dir,
+    );
+    const result = await running.promise;
+    expect(result.exitCode).toBe(0);
+    expect((await view(a.id)).notes.some((n: any) => n.text.includes("subprocess-done"))).toBe(
+      true,
+    );
+    expect(
+      getDb()
+        .query('SELECT id FROM session_tokens WHERE "taskId"=? AND "revokedAt" IS NULL')
+        .all(a.id),
+    ).toHaveLength(0);
+  } finally {
+    for (const [k, v] of original)
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+  }
+}, 20000);
+
+test("runtime binding, stale claim, script credentials and ungrouped runner auto-finish", async () => {
+  const agentId = (await createAgent({ name: "runtime-test", isLead: false, status: "idle" })).id;
+  const a = await task("shared/", undefined, agentId);
+  const apiKey = (await mintAgentToken(agentId)).plaintext;
+  const trigger = (await pollForTrigger({
+    agentId,
+    apiKey,
+    apiUrl: base,
+    pollTimeout: 3000,
+    pollInterval: 10,
+    singlePoll: true,
+  })) as any;
+  expect(trigger?.taskId).toBe(a.id);
+  const runtimeId = crypto.randomUUID();
+  const runtime = (await mintRuntimeToken(agentId, runtimeId)).plaintext;
+  const script = (await mintScriptRunToken(agentId, 60000)).plaintext;
+  const exchange = (key: string) =>
+    fetch(`${base}/api/sessions/tokens`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ agentId, taskId: a.id, ttlMs: 30000 }),
+    });
+  expect((await exchange(script)).status).toBe(403);
+  expect((await exchange(runtime)).status).toBe(403);
+  expect(
+    (
+      await fetch(`${base}/api/poll`, {
+        headers: { Authorization: `Bearer ${script}`, "X-Agent-ID": agentId },
+      })
+    ).status,
+  ).toBe(403);
+  getDb().run("UPDATE agent_tasks SET runtime_instance_id=? WHERE id=?", [runtimeId, a.id]);
+  const issued = await exchange(runtime);
+  expect(issued.status).toBe(200);
+  const { plaintext } = (await issued.json()) as any;
+  expect((await call(a.id, plaintext)).status).toBe(200);
+  expect((await exchange(plaintext)).status).toBe(403);
+  getDb().run('UPDATE agent_tasks SET "claimEpoch"="claimEpoch"+1 WHERE id=?', [a.id]);
+  expect((await call(a.id, plaintext)).status).toBe(403);
+  await ensureTaskFinished(
+    { apiUrl: base, apiKey, agentId },
+    "worker",
+    a.id,
+    0,
+    undefined,
+    "runner output",
+    "codex",
+    undefined,
+    "finishing",
+    Date.now() + 2000,
+    trigger.task.claimEpoch + 1,
+  );
+  const page = await view(a.id);
+  expect(
+    page.notes.some((n: any) => n.scope === "session" && n.text.includes("runner output")),
+  ).toBe(true);
+});
+
+test("scripts-only Codex surface and dynamic tool restrictions cannot be bypassed through script-run", async () => {
+  const agentId = (await createAgent({ name: "script-test", isLead: false, status: "idle" })).id;
+  const a = await task("shared/scripts/", undefined, agentId);
+  const old = process.env.SCRIPTS_ONLY_MCP,
+    allow = process.env.SWARM_ENABLED_TOOLS;
+  const running = await claim(agentId, a.id);
+  try {
+    process.env.SCRIPTS_ONLY_MCP = "true";
+    expect((await running.client.listTools()).tools.map((t) => t.name)).toEqual(["script-run"]);
+    await running.invoke("memory-store", { content: "forbidden" }, true);
+    await running.invoke("script-run", { name: "context-record", args: { content: "allowed" } });
+    await running.invoke(
+      "script-run",
+      { name: "context-record", args: { content: "no membership", scope: "group" } },
+      true,
+    );
+    process.env.SWARM_ENABLED_TOOLS = "script-run,memory-search";
+    await running.invoke(
+      "script-run",
+      { name: "context-record", args: { content: "blocked" } },
+      true,
+    );
+    expect(
+      (await running.invoke("script-run", { name: "context-recall", args: { query: "allowed" } }))
+        .notes,
+    ).toHaveLength(1);
+  } finally {
+    await running.close();
+    if (old === undefined) delete process.env.SCRIPTS_ONLY_MCP;
+    else process.env.SCRIPTS_ONLY_MCP = old;
+    if (allow === undefined) delete process.env.SWARM_ENABLED_TOOLS;
+    else process.env.SWARM_ENABLED_TOOLS = allow;
   }
 });

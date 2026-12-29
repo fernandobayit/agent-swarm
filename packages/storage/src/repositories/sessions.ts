@@ -560,6 +560,7 @@ export type ContextNote = {
   payload: string;
 };
 export interface SessionsRepository {
+  contextRuntimeMatches(task: string, runtime: string): Promise<boolean>;
   bindContextToken(token: string, root: string): Promise<void>;
   validContextToken(token: string, root: string, member: string | null): Promise<boolean>;
   contextMember(rootId: string): Promise<ContextMember | undefined>;
@@ -1649,14 +1650,27 @@ export abstract class BaseSessionsRepository implements SessionsRepository {
            OR m.source_entity_id IN (SELECT id FROM task_attachments WHERE task_id = ${taskId}))`);
   }
 
+  async contextRuntimeMatches(task: string, runtime: string) {
+    return !!(await this.db.get(
+      sql`SELECT id FROM agent_tasks WHERE id=${task} AND runtime_instance_id=${runtime}`,
+    ));
+  }
   async bindContextToken(token: string, root: string) {
-    await this.db.run(sql`INSERT INTO session_context_tokens(token_id,root_id,member_id)
-      SELECT ${token}, t.id,m.member_id FROM agent_tasks t LEFT JOIN session_context_members m ON t.id=m.root_id
+    await this.db.run(sql`INSERT INTO session_context_tokens(token_id,root_id,member_id,claim_epoch,runtime_id)
+      SELECT ${token}, t.id,m.member_id,a."claimEpoch",a.runtime_instance_id FROM agent_tasks t
+      JOIN session_tokens s ON s.id=${token}
+      JOIN agent_tasks a ON a.id=s."taskId" AND a."agentId"=s."agentId"
+      LEFT JOIN session_context_members m ON t.id=m.root_id
       WHERE t.id=${root} AND t."parentTaskId" IS NULL`);
   }
   async validContextToken(token: string, root: string, member: string | null) {
-    return !!(await this.db.get(sql`SELECT token_id FROM session_context_tokens
-      WHERE token_id=${token} AND root_id=${root} AND member_id IS NOT DISTINCT FROM ${member}`));
+    return !!(await this.db.get(sql`SELECT c.token_id FROM session_context_tokens c
+      JOIN session_tokens s ON s.id=c.token_id JOIN agent_tasks a ON a.id=s."taskId"
+      WHERE s."revokedAt" IS NULL AND s."scriptRun"=${false}
+      AND s."expiresAt">${new Date().toISOString()} AND s."agentId"=a."agentId" AND a.status IN ('pending','in_progress')
+      AND c.claim_epoch=a."claimEpoch" AND c.runtime_id IS NOT DISTINCT FROM a.runtime_instance_id
+      AND (s."parentRuntimeId" IS NULL OR s."parentRuntimeId"=a.runtime_instance_id)
+      AND c.token_id=${token} AND root_id=${root} AND member_id IS NOT DISTINCT FROM ${member}`));
   }
   async contextMember(rootId: string) {
     return (

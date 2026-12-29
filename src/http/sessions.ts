@@ -85,6 +85,7 @@ import {
   SteerModeSchema,
   TaskAttachmentSchema,
 } from "../types";
+import { isolatedContext } from "../utils/context-mode";
 import { getRequestAuth } from "../utils/request-auth-context";
 import { isRuntimePoolsEnabled } from "../utils/runtime-pools-flag";
 import { authorizeHttpAssetKeyWrite } from "./asset-key-write";
@@ -1139,6 +1140,12 @@ export async function handleSessions(
             runtimeId ||
             !task ||
             task.agentId !== auth.agentId ||
+            (isolatedContext() &&
+              auth.runtimeId &&
+              !(await getStorage().repos.sessions.contextRuntimeMatches(
+                task.id,
+                auth.runtimeId,
+              ))) ||
             (task.status !== "pending" && task.status !== "in_progress")
           ) {
             return { error: "Token can mint only for its own live assigned task" };
