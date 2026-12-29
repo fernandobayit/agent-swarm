@@ -1,0 +1,49 @@
+---
+title: Session group context
+description: Share selected decisions, memories and agent deliveries while keeping conversations scoped to their session.
+---
+
+## Enable on an isolated deployment
+
+This is an opt-in restricted profile. Keep the default off for general-purpose swarms that depend on MCP, credentialed scripts or runtime-token workers. Enabling it changes access for the **whole deployment**, including ungrouped tasks. Use a separate database, volumes, worker identities and encryption key. Back up the database and key together. Never mix old and new API replicas or workers.
+
+- Set `SESSION_GROUP_CONTEXT=true` in the startup environment of the API and trusted runner processes. Recreate all processes together. An unset flag keeps the existing behavior and disables the context routes.
+- Optionally set `CONTEXT_PUBLISHERS` on the API to comma-separated Swarm user IDs. No publisher is allowed by default. A listed publisher must also hold full administrative grants and own the session. These deployment settings cannot be edited in Swarm config.
+- Use local login or an authenticated user token. Operator keys are privileged infrastructure credentials. The context endpoints reject operator, page, runtime, unbound agent and script identities. Keep all such credentials out of untrusted processes.
+- Migration 478 adds empty SQLite/Postgres tables. It never classifies old conversation text, vector results, summaries, files or memory entries by guessing from paths. Notes are encrypted using the existing secrets key. Key loss prevents decryption. Membership, author, source IDs and timestamps remain metadata.
+
+## Use Sessions
+
+Open a session and select **Session context**. New decisions and memories default to **This session**. A reader of the session can see its notes. The existing sharing policy still applies to its history. Giving someone access to one session never grants the rest of a group.
+
+A session owner can choose **Join group and share deliveries** inside a user-created group. Repeat for each participating session. This authorizes sharing existing and future eligible agent deliveries with participating sessions of that owner, including their assigned tasks. The library excludes human uploads, inputs, secrets and intermediates under the existing Artefatos rules. Agent downloads through this API additionally require a canonical task-scoped storage key. Human downloads retain the source session's permissions. Files remain in the original provider.
+
+- **Group** publishes a new note to participating sessions. The owner or a live assigned task may publish. A shared reader must be able to read both the current session and the source. Personal groups are restricted to their namespace owner. Separate owners using the same shared folder name have independent context groups.
+- **Company** creates a separate company record after explicit confirmation. Readers require `memory.read.any` or a full grant in addition to session access. Agent reads use the root owner's grants. Company notes persist after the publishing session is deleted. Review text carefully. There is no automatic promotion and no company-note editing or removal UI in this version.
+- **Leave group** withdraws the session's group notes and files from group context. Notes remain in the source session. Joining again gives a new membership, so withdrawn group notes remain session-only. Rejoining expressly shares eligible deliveries again.
+- Group identity uses a random UUID. A prefix rename inside the same namespace preserves it. A conflicting destination, a namespace change, an individual move out of the group or group removal detaches the moved session. Partial moves check both UUID and current path. The last departure retires the UUID. Deleting a session removes membership and source notes through foreign keys. Previously downloaded data cannot be recalled.
+- Inbox roots, resource and source folders do not confer group access. Draft, orphaned, inactive-owner and ownerless roots cannot use scoped context. Existing ordinary sessions with a valid owner can opt in.
+
+## REST and runner
+
+`GET /api/session-context/{taskId}?offset=0` returns authorized notes and deliveries, each in pages of 30. `more` and `moreFiles` indicate further pages. Use the same offset for both. `GET /api/session-context/{taskId}/{attachmentId}` repeats the checks before streaming the file with download and sandbox headers. No storage path is accepted. The browser renders text as text.
+
+`POST /api/session-context/{taskId}` accepts one of the following JSON bodies. Use the path or group ID returned by the server. A stale or foreign value cannot grant access.
+
+```json
+{"action":"join","path":"shared/Research/"}
+{"action":"session","kind":"memory","text":"Private working assumption"}
+{"action":"group","groupId":"<uuid>","kind":"decision","text":"Use metric units"}
+{"action":"leave","groupId":"<uuid>"}
+{"action":"global","kind":"memory","text":"Approved company convention","confirm":"PUBLISH TO COMPANY"}
+```
+
+The trusted control plane issues task tokens through the existing session-token route. Each is pinned at issuance to a root and its current membership. Mint a fresh token after enrollment or withdrawal. Every context operation verifies the task ID, current assignment and live status, root, owner, key and binding. Lead status gives no override. Child creation inherits the parent's key even if a caller supplies another key. A task may read only its own short ancestor history (up to four turns), session notes, eligible group context and authorized company knowledge. It cannot join, leave or publish globally. The trusted runner requests a 15-second task token for bounded pre-task recall. If this fails it skips recall. The prompt is limited to 10,000 characters. Ordinary provider resume, filesystem state and previously supplied context are outside this guarantee.
+
+## Compatibility and limits
+
+This profile deliberately restricts agent credentials to the scoped API. Ordinary agent/runtime-token polling, tool execution, direct task lists, general downloads and token minting with those credentials are unavailable. A trusted operator-controlled runner is required for the recall path. Do not expose its operator key to the model. Use a dedicated sandbox when testing. Existing worker containers sharing a home directory, repo, agent-fs credential or control-plane key cannot provide strong tenant isolation.
+
+The profile denies HTTP and standalone stdio MCP, the MCP bridge, unrestricted DB queries, concurrent-context summaries, aggregate logs, direct agent-fs proxy and key routes, and new signed download URLs. API-side credentialed script runs, including scheduled dreaming and evaluation scripts, are disabled. Legacy memory HTTP, automatic completion writes, learning promotion, provider summary hooks, sibling injection by context key, memory rating and embedding maintenance are suppressed. Scoped notes never enter legacy full-text, graph or vector stores. Historical data stays in place. Returning to the old profile restores its broader access, including legacy memory. Stop every process and reassess access before switching profiles.
+
+The feature is an application-level boundary. It does not isolate host or worker filesystems, raw database access, external services, existing signed links, shared provider accounts, privileged operator actions, external integrations, direct tool subprocesses or information an authorized person or agent copies manually. Separate these resources before handling confidential data.

@@ -58,7 +58,7 @@ export async function hasEncryptedSecretRowsPostgres(
     `SELECT EXISTS(
        SELECT 1 FROM swarm_config WHERE "isSecret" AND encrypted
        UNION ALL
-       SELECT 1 FROM oauth_apps
+       SELECT 1 FROM session_context_notes UNION ALL SELECT 1 FROM oauth_apps
          WHERE "clientSecretEncrypted" AND "clientSecret" IS NOT NULL
        UNION ALL
        SELECT 1 FROM oauth_authorizations WHERE "tokensEncrypted"

@@ -15,6 +15,7 @@ import { withManagedBy } from "../be/extensions/ownership";
 import { isSteeringEnabled } from "../be/steering";
 import type { AgentLog } from "../types";
 import { AgentLogSchema, ManagedBySchema, ScheduledTaskSchema } from "../types";
+import { isolatedContext } from "../utils/context-mode";
 import { isEnvFlagEnabled } from "../utils/env-flag";
 import { isMultiRuntimeEnabled } from "../utils/multi-runtime";
 import { resolveHttpFavoriteOwner } from "./favorite-owner";
@@ -52,6 +53,7 @@ const DashboardStatsSchema = z.object({
   agents: AgentCountsSchema,
   tasks: TaskCountsSchema,
   steeringEnabled: z.boolean(),
+  sessionGroupContext: z.boolean().optional(),
   multiRuntimeEnabled: z.boolean(),
   devMode: z.boolean(),
 });
@@ -259,6 +261,7 @@ export async function handleStats(
       // Authenticated home for the steering feature flag — deliberately NOT on
       // the unauthenticated /health endpoint (config must not leak).
       steeringEnabled: isSteeringEnabled(),
+      sessionGroupContext: isolatedContext(),
       devMode: isEnvFlagEnabled("SWARM_DEV_MODE", false),
       // Same authenticated home, for the same reason. Read through the helper
       // the server itself branches on, and read PER REQUEST rather than

@@ -13,7 +13,7 @@ import type { ProfilePayload } from "../commands/profile-sync";
 import type { Agent } from "../types";
 import { getApiKey } from "../utils/api-key";
 import { getMcpBaseUrl, MAX_PROFILE_FILE_LENGTH } from "../utils/constants";
-import { isSessionSummarySkipped } from "../utils/env-flag";
+import { isEnvFlagEnabled, isSessionSummarySkipped } from "../utils/env-flag";
 import type { summarizeSession as runSummarize } from "../utils/internal-ai";
 import {
   HEARTBEAT_MD_PATH,
@@ -1481,6 +1481,7 @@ export async function handleHook(): Promise<void> {
 
         // Auto-index files written to memory directories
         if (
+          !isEnvFlagEnabled("SESSION_GROUP_CONTEXT", false) &&
           (toolName === "Write" || toolName === "Edit") &&
           editedPath &&
           (editedPath.startsWith("/workspace/personal/memory/") ||

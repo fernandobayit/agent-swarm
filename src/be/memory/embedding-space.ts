@@ -47,6 +47,7 @@
 import { createHash } from "node:crypto";
 import { getStorage } from "@/be/storage";
 import { assertUrlSafe, publicEndpointSsrfOptions } from "@/oauth/mcp-wrapper";
+import { isolatedContext } from "../../utils/context-mode";
 import {
   embeddingEndpoint,
   getEmbeddingProvider,
@@ -355,6 +356,7 @@ let tail: Promise<void> = Promise.resolve();
  * in parallel. A call made while one waits joins it.
  */
 export function runEmbeddingMaintenance(opts: { backfill?: boolean } = {}): Promise<void> {
+  if (isolatedContext()) return Promise.resolve();
   queuedBackfill ||= opts.backfill ?? true;
   if (queued) return queued;
   const run = tail.then(async () => {

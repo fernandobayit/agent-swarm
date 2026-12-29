@@ -35,6 +35,7 @@ import { can, isRbacEnabled, type RbacResource } from "../rbac";
 import { type TaskAttachment, TaskAttachmentSchema } from "../types";
 import { getAgentFsLiveUrl } from "../utils/constants";
 import { attachmentContentDisposition } from "../utils/content-disposition";
+import { isolatedContext } from "../utils/context-mode";
 import {
   authUser,
   authUserId,
@@ -84,7 +85,7 @@ const AGENT_FS_ENSURE_WAIT_MS = 3_000;
 let agentFsEnsure: Promise<void> | null = null;
 let agentFsEnsureStartedAt = Number.NEGATIVE_INFINITY;
 
-async function ensureFileStorageProvider(): Promise<FileStorageProvider> {
+export async function ensureFileStorageProvider(): Promise<FileStorageProvider> {
   const apiUrl = process.env.AGENT_FS_API_URL;
   if (!apiUrl || getFileStorageProvider().id !== "local-fs") return getFileStorageProvider();
   if (!agentFsEnsure && Date.now() - agentFsEnsureStartedAt >= AGENT_FS_ENSURE_RETRY_MS) {
@@ -391,7 +392,7 @@ const artifactsRoute = route({
   },
 });
 
-async function canBrowseFiles(userId: string | null) {
+export async function canBrowseFiles(userId: string | null) {
   if (!userId) return false;
   if (!isRbacEnabled()) return true;
   const grant = await getUserAccess(userId);
@@ -865,6 +866,13 @@ export async function handleFs(
       jsonError(res, SESSION_READ_DENIED, 403);
       return true;
     }
+    if (isolatedContext()) {
+      const actor = await resolveSessionActor(req, myAgentId);
+      if (actor.kind === "user" && !(await canBrowseFiles(actor.userId))) {
+        jsonError(res, SESSION_READ_DENIED, 403);
+        return true;
+      }
+    }
     listTaskFilesRoute.respond(res, 200, {
       attachments: await getTaskAttachments(parsed.params.taskId),
     });
@@ -984,7 +992,10 @@ async function appendAudioTranscript(
   }
 }
 
-async function sendDownload(res: ServerResponse, attachment: TaskAttachment): Promise<boolean> {
+export async function sendDownload(
+  res: ServerResponse,
+  attachment: TaskAttachment,
+): Promise<boolean> {
   const provider = await ensureFileStorageProvider();
   if (backingProviderId(attachment) !== provider.id) {
     jsonError(res, "Attachment is not available for download via the active file provider", 404);

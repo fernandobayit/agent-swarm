@@ -1,3 +1,4 @@
+import {isolatedContext} from "../../utils/context-mode";
 /**
  * Backfill: detect agent_memory rows with no embedding at all (never
  * embedded — e.g. every row written while no key was configured) or a
@@ -20,6 +21,7 @@ const VECTOR_BYTES = EMBEDDING_DIMENSIONS * Float32Array.BYTES_PER_ELEMENT;
 const BATCH_SIZE = 20;
 
 export async function runBootReembed(): Promise<void> {
+  if(isolatedContext())return;
   const invalidCount = await getStorage().repos.memory.countInvalidEmbeddings(VECTOR_BYTES);
 
   if (invalidCount === 0) {

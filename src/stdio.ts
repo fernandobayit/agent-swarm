@@ -12,8 +12,11 @@ import {
   stopAuditWriter,
 } from "./be/rbac-audit";
 import { clearAuditSink, setAuditSink } from "./rbac";
+import { isolatedContext } from "./utils/context-mode";
 
 async function main() {
+  if (isolatedContext())
+    throw new Error("Use the scoped HTTP context API. Standalone MCP is disabled.");
   // createServer() initializes the DB, so this standalone stdio transport OWNS
   // the database and serves the same gated tools as src/http — wire the RBAC
   // permission-audit sink here too (DES-445 Phase 6; plan "stdio blind spot").

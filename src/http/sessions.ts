@@ -1443,7 +1443,7 @@ export async function handleSessions(
           }
           if (roots.length < SESSION_MOVE_LIMIT) break;
         }
-        const moved = await moveSessionChains({ moves, changedBy });
+        const moved = await moveSessionChains({ moves, changedBy, rename: key !== null });
         // Stars on the group follow a rename only when no session of any owner is
         // left under the old key: nothing skipped, nothing remaining. Every user's
         // stars move only when this request moved sessions, which proves the caller

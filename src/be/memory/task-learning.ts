@@ -30,6 +30,7 @@ import { getStorage } from "@/be/storage";
 import { contentSha256 } from "@/commands/profile-sync";
 import type { AgentTask } from "@/types";
 import { scrubSecrets } from "@/utils/secret-scrubber";
+import { isolatedContext } from "../../utils/context-mode";
 
 /** ~500 tokens at ceil(chars / 4); also keeps a learning to one memory chunk. */
 export const LEARNING_MAX_CHARS = 2000;
@@ -100,6 +101,7 @@ export async function storeTaskLearning(params: {
   // would otherwise survive (kebab-cased) in the key and tags, and the replay
   // hash must match the hash of the scrubbed content the store persists.
   const text = scrubSecrets(input.text).trim();
+  if (isolatedContext()) return { status: "failed", error: "Use scoped context instead" };
   if (!text) return { status: "failed", error: "learning text is empty" };
   if (text.length > LEARNING_MAX_CHARS) {
     return {

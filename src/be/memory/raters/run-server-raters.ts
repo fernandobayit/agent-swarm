@@ -1,3 +1,4 @@
+import { isolatedContext } from "../../../utils/context-mode";
 import {
   getRaterWeightMultiplier as defaultGetRaterWeightMultiplier,
   getRegisteredRaters as defaultGetRegisteredRaters,
@@ -68,7 +69,7 @@ export async function runServerRaters(
   deps: RunServerRatersDeps = {},
 ): Promise<RunServerRatersResult> {
   const result: RunServerRatersResult = { ratersFired: 0, outcomes: [] };
-  if (input.retrievedMemoryIds.length === 0) return result;
+  if (isolatedContext() || input.retrievedMemoryIds.length === 0) return result;
 
   const allRaters = deps.raters ?? defaultGetRegisteredRaters();
   const allowed = deps.serverRaterNames ?? SERVER_RATERS;

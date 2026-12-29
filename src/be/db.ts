@@ -1,3 +1,4 @@
+import { isolatedContext } from "../utils/context-mode";
 import {
   type CreateSessionCostInput,
   insertSessionCost,
@@ -2116,7 +2117,7 @@ export async function createTaskExtended(
         options.requestedByUserId = parent.requestedByUserId;
         requestedByUserIdInherited = true;
       }
-      if (parent.key && !options.key) {
+      if (parent.key && (!options.key || isolatedContext())) {
         options.key = parent.key;
         keyInherited = true;
       }

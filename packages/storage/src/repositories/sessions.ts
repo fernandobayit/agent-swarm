@@ -544,7 +544,37 @@ type DeletionTask = Pick<
   "id" | "status" | "requestedByUserId" | "workflowRunStepId" | "scheduleId"
 >;
 
+export type ContextMember = {
+  root_id: string;
+  member_id: string;
+  owner_id: string;
+  group_id: string;
+  group_path: string;
+};
+export type ContextNote = {
+  id: string;
+  root_id: string | null;
+  member_id: string | null;
+  author: string;
+  created: string;
+  payload: string;
+};
 export interface SessionsRepository {
+  bindContextToken(token: string, root: string): Promise<void>;
+  validContextToken(token: string, root: string, member: string | null): Promise<boolean>;
+  contextMember(rootId: string): Promise<ContextMember | undefined>;
+  joinContext(rootId: string, owner: string, path: string): Promise<void>;
+  leaveContext(rootId: string): Promise<void>;
+  renameContext(rootId: string, from: string, to: string): Promise<void>;
+  contextRoots(m: ContextMember): Promise<ContextMember[]>;
+  addContextNote(n: ContextNote): Promise<void>;
+  contextNotes(
+    root: string,
+    members: string[],
+    global: boolean,
+    offset: number,
+  ): Promise<ContextNote[]>;
+
   lockDeletionTasks(ids: string[]): Promise<DeletionTask[]>;
   sessionDeletionBlocker(ids: string[], owner: string): Promise<"active" | "dependency" | null>;
   deleteSessionData(ids: string[]): Promise<void>;
@@ -1619,6 +1649,64 @@ export abstract class BaseSessionsRepository implements SessionsRepository {
            OR m.source_entity_id IN (SELECT id FROM task_attachments WHERE task_id = ${taskId}))`);
   }
 
+  async bindContextToken(token: string, root: string) {
+    await this.db.run(sql`INSERT INTO session_context_tokens(token_id,root_id,member_id)
+      SELECT ${token}, t.id,m.member_id FROM agent_tasks t LEFT JOIN session_context_members m ON t.id=m.root_id
+      WHERE t.id=${root} AND t."parentTaskId" IS NULL`);
+  }
+  async validContextToken(token: string, root: string, member: string | null) {
+    return !!(await this.db.get(sql`SELECT token_id FROM session_context_tokens
+      WHERE token_id=${token} AND root_id=${root} AND member_id IS NOT DISTINCT FROM ${member}`));
+  }
+  async contextMember(rootId: string) {
+    return (
+      await this.db.query<ContextMember>(
+        sql`SELECT * FROM session_context_members WHERE root_id=${rootId}`,
+      )
+    )[0];
+  }
+  async joinContext(rootId: string, owner: string, path: string) {
+    // Serialize simultaneous first joins on Postgres. SQLite's enclosing write
+    // transaction provides the same exclusion.
+    await this.db.query(sql`SELECT id FROM users WHERE id=${owner}${forUpdate}`);
+    const matches = await this.db.query<{ group_id: string }>(
+      sql`SELECT DISTINCT group_id FROM session_context_members WHERE owner_id=${owner} AND group_path=${path} LIMIT 2`,
+    );
+    if (matches.length > 1) throw new Error("Ambiguous group");
+    await this.db.run(sql`INSERT INTO session_context_members (root_id,member_id,owner_id,group_id,group_path)
+       VALUES (${rootId},${crypto.randomUUID()},${owner},${matches[0]?.group_id ?? crypto.randomUUID()},${path}) ON CONFLICT(root_id) DO NOTHING`);
+  }
+  async leaveContext(rootId: string) {
+    await this.db.run(sql`DELETE FROM session_context_members WHERE root_id=${rootId}`);
+  }
+  async renameContext(rootId: string, from: string, to: string) {
+    const m = await this.contextMember(rootId);
+    if (!m) return;
+    await this.db.query(sql`SELECT id FROM users WHERE id=${m.owner_id}${forUpdate}`);
+    const conflict = await this.db.query(
+      sql`SELECT 1 FROM session_context_members WHERE owner_id=${m.owner_id} AND group_path=${to} AND group_id<>${m.group_id} LIMIT 1`,
+    );
+    if (conflict.length || m.group_path !== from) return this.leaveContext(rootId);
+    await this.db.run(
+      sql`UPDATE session_context_members SET group_path=${to} WHERE root_id=${rootId}`,
+    );
+  }
+  contextRoots(m: ContextMember) {
+    return this.db.query<ContextMember>(sql`SELECT m.* FROM session_context_members m
+      JOIN agent_tasks t ON t.id=m.root_id WHERE m.group_id=${m.group_id}
+      AND m.group_path=${m.group_path} AND m.owner_id=${m.owner_id}
+      AND t."parentTaskId" IS NULL AND t."requestedByUserId"=m.owner_id AND t.status<>'draft'`);
+  }
+  async addContextNote(n: ContextNote) {
+    await this.db.run(sql`INSERT INTO session_context_notes (id,root_id,member_id,author,created,payload)
+      VALUES (${n.id},${n.root_id},${n.member_id},${n.author},${n.created},${n.payload})`);
+  }
+  contextNotes(root: string, members: string[], global: boolean, offset: number) {
+    const shared = members.length ? sql`OR member_id IN (${sqlList(members)})` : EMPTY;
+    const company = global ? sql`OR root_id IS NULL` : EMPTY;
+    return this.db.query<ContextNote>(sql`SELECT * FROM session_context_notes
+     WHERE root_id=${root} ${shared} ${company} ORDER BY created DESC,id DESC LIMIT 31 OFFSET ${offset}`);
+  }
   async setTaskKey(taskId: string, key: string, changedBy: string | null): Promise<void> {
     await this.db.run(
       sql`UPDATE agent_tasks SET "key" = ${key}, updated_by = COALESCE(${changedBy}, updated_by) WHERE id = ${taskId}`,

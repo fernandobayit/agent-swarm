@@ -23,6 +23,7 @@ import { shouldPersistTaskCompletionMemory } from "@/memory/automatic-task-gate"
 import { createWorkerTaskFollowUp } from "@/tasks/worker-follow-up";
 import type { AgentTask } from "@/types";
 import { scrubSecrets } from "@/utils/secret-scrubber";
+import { isolatedContext } from "../utils/context-mode";
 
 export async function runTaskTerminalEffects(args: {
   task: AgentTask;
@@ -46,7 +47,7 @@ export async function runTaskTerminalEffects(args: {
 
   // Index completed and failed tasks as memory (async, non-blocking).
   // Automatic/recurring tasks are noisy by default; require explicit opt-in.
-  if (shouldPersistTaskCompletionMemory(task, persistMemory)) {
+  if (!isolatedContext() && shouldPersistTaskCompletionMemory(task, persistMemory)) {
     (async () => {
       try {
         const taskContent =
@@ -124,33 +125,34 @@ export async function runTaskTerminalEffects(args: {
   // with stub raters (see `src/tests/run-server-raters.test.ts`).
   //
   // Fire-and-forget: rater failure must NEVER affect task status.
-  (async () => {
-    try {
-      const retrievals = await getRetrievalsForTask(taskId);
-      if (retrievals.length === 0) return;
+  if (!isolatedContext())
+    (async () => {
+      try {
+        const retrievals = await getRetrievalsForTask(taskId);
+        if (retrievals.length === 0) return;
 
-      const retrievedMemoryIds = retrievals.map((r) => r.memoryId);
-      const logs = await getSessionLogsByTaskId(taskId);
-      const evidence = logs.map((l) => l.content).join("\n");
+        const retrievedMemoryIds = retrievals.map((r) => r.memoryId);
+        const logs = await getSessionLogsByTaskId(taskId);
+        const evidence = logs.map((l) => l.content).join("\n");
 
-      await runServerRaters({
-        taskId,
-        agentId: agentId ?? "",
-        retrievedMemoryIds,
-        evidence,
-      });
-    } catch (err) {
+        await runServerRaters({
+          taskId,
+          agentId: agentId ?? "",
+          retrievedMemoryIds,
+          evidence,
+        });
+      } catch (err) {
+        console.error(
+          "[task-terminal-effects] server-rater fire failed:",
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    })().catch((err) =>
       console.error(
-        "[task-terminal-effects] server-rater fire failed:",
-        err instanceof Error ? err.message : String(err),
-      );
-    }
-  })().catch((err) =>
-    console.error(
-      "[task-terminal-effects] server rater run failed:",
-      scrubSecrets(err instanceof Error ? err.message : String(err)),
-    ),
-  );
+        "[task-terminal-effects] server rater run failed:",
+        scrubSecrets(err instanceof Error ? err.message : String(err)),
+      ),
+    );
 
   // Create follow-up task for the lead when a worker task finishes.
   // This replaces the old poll-based tasks_finished trigger which was unreliable.

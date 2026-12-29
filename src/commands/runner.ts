@@ -107,6 +107,7 @@ import { isCodexAuthFailureReason } from "../utils/codex-auth-failure.ts";
 import { isEnvExportRestrictedKey } from "../utils/config-env-export.ts";
 import { MASKED_SECRET_VALUE } from "../utils/config-secrets.ts";
 import { getMcpBaseUrl } from "../utils/constants.ts";
+import { isolatedContext } from "../utils/context-mode";
 import { getContextWindowSize } from "../utils/context-window.ts";
 import {
   CredentialAllowlistError,
@@ -223,6 +224,7 @@ import {
   type ResumeSessionResolution,
   resolveResumeSession,
 } from "./resume-session.ts";
+import { scopedRecall } from "./scoped-context";
 // Side-effect import: registers runner trigger/resumption templates
 import "./templates.ts";
 import {
@@ -5066,6 +5068,8 @@ async function fetchRelevantMemories(
   contextKey?: string,
 ): Promise<string | null> {
   try {
+    if (isolatedContext())
+      return taskId ? await scopedRecall(apiUrl, apiKey, agentId, taskId) : null;
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       "X-Agent-ID": agentId,
@@ -8644,7 +8648,7 @@ export async function runAgent(config: RunnerConfig, opts: RunnerOptions) {
         // Universal context preamble: inject for all providers when task is a follow-up.
         // Gives non-resumable providers (opencode/pi/devin) prior-task context; also
         // acts as a bounded safety net for resumable ones (claude/codex).
-        if (task.parentTaskId && apiUrl) {
+        if (!isolatedContext() && task.parentTaskId && apiUrl) {
           const contextPreamble = await buildContextPreamble(apiUrl, apiKey, task.parentTaskId);
           if (contextPreamble) {
             resumePrompt = prependContextPreamble(resumePrompt, contextPreamble);
@@ -8674,7 +8678,7 @@ export async function runAgent(config: RunnerConfig, opts: RunnerOptions) {
             providerMeta: task.providerMeta,
           },
         ];
-        if (task.parentTaskId) {
+        if (!isolatedContext() && task.parentTaskId) {
           const parentSession = await fetchProviderSessionInfo(apiUrl, apiKey, task.parentTaskId);
           if (parentSession?.sessionId) {
             resumeCandidates.push({
@@ -9302,7 +9306,7 @@ export async function runAgent(config: RunnerConfig, opts: RunnerOptions) {
                   memoryTask.contextKey,
                 )
               : null,
-            taskObj?.parentTaskId && apiUrl
+            !isolatedContext() && taskObj?.parentTaskId && apiUrl
               ? isResumeTask
                 ? buildResumeContextPreamble(apiUrl, apiKey, taskObj.parentTaskId)
                 : isSessionFollowUp
@@ -9314,7 +9318,7 @@ export async function runAgent(config: RunnerConfig, opts: RunnerOptions) {
               claudeMdPath: resolveClaudeMdPath([provider]),
               skipInstructionMirrors: useSessionInstructions,
             }),
-            taskObj?.parentTaskId
+            !isolatedContext() && taskObj?.parentTaskId
               ? fetchProviderSessionInfo(apiUrl, apiKey, taskObj.parentTaskId)
               : null,
             taskVcsRepo && apiUrl ? fetchRepoConfig(apiUrl, apiKey, taskVcsRepo) : null,

@@ -17,6 +17,7 @@ import {
   insertTaskAttachment,
 } from "../be/db";
 import { createEvent } from "../be/events";
+import { ensureRbacSeedsSynced } from "../be/rbac-roles";
 import { setSessionShares } from "../be/session-shares";
 import { mintToken } from "../be/users";
 import { getFileStorageProvider, resetFileStorageProvider } from "../fs/registry";
@@ -83,6 +84,8 @@ beforeAll(async () => {
   delete process.env.AGENT_FS_API_KEY;
   resetFileStorageProvider();
   initDb(":memory:");
+  // Match API startup so a read share also has the built-in session/file grants.
+  await ensureRbacSeedsSynced({ quiet: true });
   agent = await createAgent({ name: "Worker", isLead: false, status: "idle" });
   owner = await createUser({ name: "Owner" });
   sharee = await createUser({ name: "Sharee" });

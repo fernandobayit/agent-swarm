@@ -93,6 +93,7 @@ import {
   getScriptApiBaseUrl,
   setApiLoopbackBaseUrl,
 } from "../utils/constants";
+import { isolatedContext } from "../utils/context-mode";
 import { isEnvFlagEnabled } from "../utils/env-flag";
 import { scrubSecrets } from "../utils/secret-scrubber";
 import { initWorkflows } from "../workflows";
@@ -176,6 +177,7 @@ import { handleScriptConnectionProxy } from "./script-connection-proxy";
 import { handleScriptConnections } from "./script-connections";
 import { handleScriptRuns } from "./script-runs";
 import { handleScripts } from "./scripts";
+import { handleSessionContext } from "./session-context";
 import { handleSessionData } from "./session-data";
 import { handleSessions } from "./sessions";
 import { handleSkills } from "./skills";
@@ -445,6 +447,7 @@ const httpServer = createHttpServer(async (req, res) => {
         () => handleApps(req, res, pathSegments, queryParams, myAgentId),
         () => handlePoolKeys(req, res, pathSegments, queryParams),
         () => handleConfig(req, res, pathSegments, queryParams),
+        () => handleSessionContext(req, res, pathSegments, queryParams),
         () => handleFs(req, res, pathSegments, queryParams, myAgentId),
         () => handleGitHubToken(req, res, pathSegments, myAgentId),
         () => handleAgentFsProxy(req, res),
@@ -1088,7 +1091,7 @@ httpServer
     startMcpOverflowSweep();
 
     // Start expired-memory garbage collector (1-hour tick, first run 2 min after boot)
-    await startMemoryGc();
+    if (!isolatedContext()) await startMemoryGc();
 
     // Start the opt-in DB retention sweep after config hydration. Every key is
     // read on each tick, so config reloads take effect without a restart.

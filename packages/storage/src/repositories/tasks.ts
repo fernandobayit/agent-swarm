@@ -1491,7 +1491,10 @@ export interface TasksRepository {
   replaceTaskAttachment(id: string, row: TaskAttachmentWrite): Promise<TaskAttachmentRow | null>;
   /** By `created_at` then insertion order. */
   listTaskAttachments(taskId: string): Promise<TaskAttachmentRow[]>;
-  listArtifactRows(viewer?: { userId: string | null }): Promise<ArtifactRow[]>;
+  listArtifactRows(
+    viewer?: { userId: string | null },
+    roots?: readonly string[],
+  ): Promise<ArtifactRow[]>;
   /** Attachments for many tasks at once, by `created_at` then insertion order. */
   listTaskAttachmentsForTasks(taskIds: readonly string[]): Promise<TaskAttachmentRow[]>;
 
@@ -3510,7 +3513,12 @@ export abstract class BaseTasksRepository implements TasksRepository {
 
   // Walk only publishing tasks up to their real session root. A dispatch edge
   // can cross an ownership boundary and must never confer access.
-  listArtifactRows(viewer?: { userId: string | null }): Promise<ArtifactRow[]> {
+  listArtifactRows(
+    viewer?: { userId: string | null },
+    roots?: readonly string[],
+  ): Promise<ArtifactRow[]> {
+    if (roots?.length === 0) return Promise.resolve([]);
+    const scope = roots ? sql`AND r.id IN (${sqlList(roots)})` : EMPTY;
     const visible = viewer ? sql`AND NOT (${hiddenRootSql(viewer.userId)})` : EMPTY;
     return this.db.query<ArtifactRow>(sql`
       WITH RECURSIVE outputs AS (
@@ -3532,7 +3540,7 @@ export abstract class BaseTasksRepository implements TasksRepository {
         JOIN agent_tasks t ON t.id = o.task_id JOIN agent_tasks r ON r.id = a.id
       WHERE (r."parentTaskId" IS NULL OR NOT EXISTS
         (SELECT 1 FROM agent_tasks p WHERE p.id = r."parentTaskId"))
-        AND t.status <> 'draft' AND r.status <> 'draft' ${visible}
+        AND t.status <> 'draft' AND r.status <> 'draft' ${scope} ${visible}
       ORDER BY o.created_at DESC, o.id DESC`);
   }
 

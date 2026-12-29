@@ -1747,6 +1747,7 @@ export interface DashboardStats {
    * Optional for compatibility with older API servers.
    */
   steeringEnabled?: boolean;
+  sessionGroupContext?: boolean;
   /** Dev deployments can bypass UI version checks. Absent on older APIs. */
   devMode?: boolean;
 }

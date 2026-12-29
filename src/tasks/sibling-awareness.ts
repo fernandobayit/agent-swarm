@@ -21,6 +21,7 @@ import { applyPreTaskCreate } from "../extensions/apply-task-create";
 import type { TaskCreateEvent, TaskCreateOrigin } from "../extensions/contract";
 import type { RequestInfo } from "../tools/utils";
 import type { AgentTask } from "../types";
+import { isolatedContext } from "../utils/context-mode";
 import { TaskCreationBlockedError } from "./errors";
 import {
   pickResumeParent,
@@ -94,7 +95,7 @@ export async function applySiblingAwareness(
   input: ApplySiblingAwarenessInput,
 ): Promise<ApplySiblingAwarenessResult> {
   const { description, contextKey, currentAgentId } = input;
-  if (!contextKey) {
+  if (isolatedContext() || !contextKey) {
     return { description, siblings: [] };
   }
 

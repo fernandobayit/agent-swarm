@@ -26,7 +26,10 @@ mock.module("@/api/hooks/use-sessions", () => ({
   useSessionExtras: () => {},
   sessionErrorStatus: () => null,
 }));
-mock.module("@/api/hooks/use-stats", () => ({ useSteeringEnabled: () => ({ data: true }) }));
+mock.module("@/api/hooks/use-stats", () => ({
+  useStats: () => ({ data: {} }),
+  useSteeringEnabled: () => ({ data: true }),
+}));
 mock.module("@/hooks/use-auto-scroll", () => ({
   useAutoScroll: () => ({
     isFollowing: true,

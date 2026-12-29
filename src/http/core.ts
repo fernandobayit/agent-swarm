@@ -56,6 +56,7 @@ import { can, decideAdmission, isRbacEnabled } from "../rbac";
 import { startSlackApp, stopSlackAppUnderLifecycleLock } from "../slack";
 import { runSlackLifecycleExclusive } from "../slack/lifecycle-lock";
 import type { AgentStatus } from "../types";
+import { isolatedContext } from "../utils/context-mode";
 import { isMultiRuntimeEnabled } from "../utils/multi-runtime";
 import {
   authUserId,
@@ -503,6 +504,42 @@ export async function handleCore(
 
   // Controller credentials authorize only their separate WebSocket transport.
   let auth = await resolveHttpRequestAuth(req, apiKey);
+  if (isolatedContext()) {
+    const path = getPathSegments(req.url ?? "");
+    const context =
+      path[0] === "api" &&
+      path[1] === "session-context" &&
+      (path.length === 3 || path.length === 4);
+    // Gate before the public route shortcut, MCP transports and extension bridges.
+    // A task token is not a general agent identity. Unknown endpoints fail closed.
+    const restricted =
+      auth?.kind === "agent" && (!context || auth.tokenKind !== "task" || !auth.taskId);
+    const legacy =
+      path[0] === "api" &&
+      ["memory", "db-query", "mcp-bridge", "concurrent-context", "logs"].includes(path[1] ?? "");
+    const rawFiles =
+      ["agentfs", "share", "site"].includes(path[0] ?? "") ||
+      (path[0] === "api" &&
+        path[1] === "fs" &&
+        (!["artifacts", "tasks", "capabilities"].includes(path[2] ?? "") ||
+          path.at(-1) === "signed-url"));
+    if (rawFiles) {
+      setRequestAuth(req, null);
+      jsonError(res, "Use session file routes in isolated context mode", 403);
+      return true;
+    }
+    if (
+      restricted ||
+      legacy ||
+      path[0] === "mcp" ||
+      path[0] === "mcp-user" ||
+      isExtensionBearer(extractBearer(req))
+    ) {
+      setRequestAuth(req, null);
+      jsonError(res, "Unavailable in isolated context mode", 403);
+      return true;
+    }
+  }
   if (auth?.kind === "controller") {
     setRequestAuth(req, auth);
     jsonError(res, "Controller tokens can only connect to the controller socket", 403);

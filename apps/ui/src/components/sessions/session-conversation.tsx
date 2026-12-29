@@ -1,3 +1,4 @@
+import { SessionContextPanel } from "./session-context-panel";
 /**
  * Sessions surface: the conversation of one session: the live turn timeline,
  * a "Latest" jump button, and the composer (follow-up, steering, attachments).
@@ -296,6 +297,9 @@ export const SessionConversation = memo(function SessionConversation({
 
   return (
     <SessionPaneActiveProvider active={active}>
+      {active && shown && !noAccess ? (
+        <SessionContextPanel key={rootTaskId} id={rootTaskId} />
+      ) : null}
       {/* Timeline (scrollable), wrapped in a relative container so the
           "Jump to latest" button can sit on its bottom edge, where the
           composer starts, when the user has scrolled away from the tail. */}

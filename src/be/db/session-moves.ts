@@ -1,4 +1,4 @@
-import { keyPrefixRange } from "../../assets/key";
+import { keyPrefixRange, parseAssetKey, sessionGroupKey } from "../../assets/key";
 import type { AssetEntityType } from "../../types";
 import type { AssetKeyAuditResult } from "../asset-key-audit";
 import { isInTransaction } from "../db-client";
@@ -55,6 +55,7 @@ export async function moveTaskChainKeyInTx(
   taskIds: readonly string[],
   key: string,
   changedBy?: string,
+  rename = false,
 ): Promise<string[] | false> {
   if (!isInTransaction()) {
     throw new Error("moveTaskChainKeyInTx requires an active transaction");
@@ -63,6 +64,22 @@ export async function moveTaskChainKeyInTx(
   const now = new Date().toISOString();
   const root = await getTaskById(rootId);
   if (!root) return false;
+  if (root.key !== key && (await sessions.contextMember(root.id))) {
+    const from = sessionGroupKey(root.key),
+      to = sessionGroupKey(key);
+    if (from !== to) {
+      const old = parseAssetKey(from),
+        next = parseAssetKey(to);
+      if (
+        rename &&
+        old.root === next.root &&
+        (old.root === "shared" || (next.root === "personal" && old.userId === next.userId)) &&
+        next.relativeSegments.length
+      )
+        await sessions.renameContext(root.id, from, to);
+      else await sessions.leaveContext(root.id);
+    }
+  }
   const tasks = [root];
   for (const id of taskIds) {
     const task = id === root.id ? null : await getTaskById(id);
@@ -104,12 +121,13 @@ export type SessionKeyMove = { rootId: string; taskIds: string[]; key: string };
 /** The caller must complete the key audit before this operation. */
 export async function moveSessionChains(input: {
   moves: SessionKeyMove[];
+  rename?: boolean;
   changedBy?: string;
 }): Promise<string[]> {
   const moved: string[] = [];
   for (const move of input.moves) {
     const taskIds = await getStorage().transaction(async () =>
-      moveTaskChainKeyInTx(move.rootId, move.taskIds, move.key, input.changedBy),
+      moveTaskChainKeyInTx(move.rootId, move.taskIds, move.key, input.changedBy, input.rename),
     );
     if (taskIds && taskIds.length > 0) moved.push(move.rootId);
   }

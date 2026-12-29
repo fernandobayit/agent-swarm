@@ -81,6 +81,8 @@ export function teamsSdkEnvKeysSql(): string {
 }
 
 const RESERVED_KEYS = new Set([
+  "SESSION_GROUP_CONTEXT",
+  "CONTEXT_PUBLISHERS",
   "API_KEY",
   // getApiKey() reads this name before API_KEY, so it is just as env-only.
   "AGENT_SWARM_API_KEY",

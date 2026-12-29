@@ -25,6 +25,7 @@ import { userAccessTopic } from "../realtime/access-topics";
 import { realtimeBus } from "../realtime/bus";
 import { scheduleOrgDomainRecompute } from "../telemetry-identity";
 import type { User } from "../types";
+import { isolatedContext } from "../utils/context-mode";
 import type { ScriptRunProvenance } from "../utils/request-auth-context";
 import { registerVolatileSecret, unregisterVolatileSecret } from "../utils/secret-scrubber";
 import { closeSessionTokenConnections } from "../utils/session-token-connections";
@@ -32,6 +33,7 @@ import { randomChars } from "../utils/short-id";
 import { parseUserAvatar } from "./db/users/avatar";
 import { applyDefaultRole } from "./rbac-roles";
 import { memoizedRead } from "./request-memo";
+import { getSessionRoot } from "./session-shares";
 import { getStorage } from "./storage";
 import { validateRuntimeTokenTtlHours } from "./swarm-config-guard";
 
@@ -816,6 +818,10 @@ export async function insertSessionToken(
     parentTokenId,
     scriptRun,
   });
+  if (taskId && isolatedContext()) {
+    const root = await getSessionRoot(taskId);
+    if (root) await sessionsRepo().bindContextToken(tokenId, root.id);
+  }
 
   return { tokenId, plaintext };
 }

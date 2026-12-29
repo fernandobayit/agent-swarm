@@ -29,7 +29,7 @@ export function hasEncryptedSecretRows(
         `SELECT EXISTS(
            SELECT 1 FROM swarm_config WHERE isSecret = 1 AND encrypted = 1
            UNION ALL
-           SELECT 1 FROM oauth_apps
+           SELECT 1 FROM session_context_notes UNION ALL SELECT 1 FROM oauth_apps
              WHERE clientSecretEncrypted = 1 AND clientSecret IS NOT NULL
            UNION ALL
            SELECT 1 FROM oauth_authorizations WHERE tokensEncrypted = 1

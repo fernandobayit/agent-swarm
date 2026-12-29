@@ -5,6 +5,7 @@ import { type RunScriptInput, type RunScriptOutput, runScript } from "../../scri
 import { AGENT_FS_API_KEY_CONFIG } from "../../scripts-runtime/script-fs";
 import { recordScriptRun, type ScriptRunTrigger } from "../../telemetry-activity";
 import { getApiKey } from "../../utils/api-key";
+import { isolatedContext } from "../../utils/context-mode";
 import type { ScriptRunProvenance } from "../../utils/request-auth-context";
 import { getAgentById } from "../db";
 import { getExtensionById } from "../extensions/db";
@@ -115,6 +116,7 @@ export async function runScriptWithRunCredential(
   provenance: ScriptRunProvenance = {},
   trigger: ScriptRunTrigger = "other",
 ): Promise<RunScriptOutput> {
+  if (isolatedContext()) throw new Error("Script execution disabled in isolated context mode");
   const credential = await acquireScriptApiCredential(input.agentId, provenance);
   try {
     return await countedRun(trigger, input.executor, () =>
@@ -146,6 +148,7 @@ export async function runScriptAsUserWithRunCredential(
   >,
   userId: string,
 ): Promise<RunScriptOutput> {
+  if (isolatedContext()) throw new Error("Script execution disabled in isolated context mode");
   const token = await mintUserScriptRunToken(userId, userScriptRunTokenTtlMs());
   try {
     return await countedRun("inline", input.executor, () =>
@@ -263,6 +266,7 @@ export async function runScriptAsExtensionWithRunCredential(
   trigger: ScriptRunTrigger,
   slot: { waitMs?: number; onSlot?: (waitedMs: number) => Promise<void> } = {},
 ): Promise<RunScriptOutput> {
+  if (isolatedContext()) throw new Error("Script execution disabled in isolated context mode");
   return extensionScriptRuns.run(
     binding.extensionId,
     async (waitedMs) => {

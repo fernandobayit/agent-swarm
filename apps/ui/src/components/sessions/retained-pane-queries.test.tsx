@@ -88,6 +88,7 @@ mock.module("@/api/hooks/use-feature-gate", () => ({
   useFeatureGate: () => ({ supported: true }),
 }));
 mock.module("@/api/hooks/use-stats", () => ({
+  useStats: () => ({ data: {} }),
   useSteeringEnabled: () => ({ data: true }),
 }));
 mock.module("@/api/hooks/use-tasks", () => require("../../api/hooks/use-tasks"));

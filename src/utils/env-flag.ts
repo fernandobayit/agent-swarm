@@ -60,7 +60,10 @@ export function isEnvFlagEnabled(
  * `1`/`true` skip and unset/empty/`0`/`false` keep the summary everywhere.
  */
 export function isSessionSummarySkipped(env: NodeJS.ProcessEnv = process.env): boolean {
-  return isEnvFlagEnabled("SKIP_SESSION_SUMMARY", false, env);
+  return (
+    isEnvFlagEnabled("SESSION_GROUP_CONTEXT", false, env) ||
+    isEnvFlagEnabled("SKIP_SESSION_SUMMARY", false, env)
+  );
 }
 
 /**

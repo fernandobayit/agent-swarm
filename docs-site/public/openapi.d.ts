@@ -14268,6 +14268,246 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/session-context/{taskId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read authorized context for a session or assigned task */
+        get: {
+            parameters: {
+                query?: {
+                    offset?: number | null;
+                };
+                header?: never;
+                path: {
+                    taskId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Context page */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            history: {
+                                /** Format: uuid */
+                                id: string;
+                                task: string;
+                                output?: string;
+                            }[];
+                            rootId: string;
+                            path: string | null;
+                            groupId: string | null;
+                            canJoin: boolean;
+                            canEdit: boolean;
+                            canPublish: boolean;
+                            canManage: boolean;
+                            notes: {
+                                /** Format: uuid */
+                                id: string;
+                                /** @enum {string} */
+                                scope: "session" | "group" | "global";
+                                /** @enum {string} */
+                                kind: "memory" | "decision";
+                                text: string;
+                                created: string;
+                                rootId: string | null;
+                                author: string;
+                            }[];
+                            more: boolean;
+                            files: {
+                                /** Format: uuid */
+                                id: string;
+                                /** Format: uuid */
+                                taskId: string;
+                                agentId: string;
+                                name: string;
+                                mimeType: string | null;
+                                sizeBytes: number | null;
+                                createdAt: string;
+                                session: {
+                                    /** Format: uuid */
+                                    id: string;
+                                    title: string | null;
+                                };
+                                group: string | null;
+                                project: {
+                                    url: string;
+                                    name: string;
+                                } | null;
+                                downloadable: boolean;
+                            }[];
+                            moreFiles: boolean;
+                        };
+                    };
+                };
+                /** @description Context access denied */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Disabled or unavailable */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        /** Join, leave or publish a scoped note */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    taskId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        action: "join";
+                        path: string;
+                    } | {
+                        /** @enum {string} */
+                        action: "leave";
+                        /** Format: uuid */
+                        groupId: string;
+                    } | {
+                        /** @enum {string} */
+                        action: "session";
+                        /** @enum {string} */
+                        kind: "memory" | "decision";
+                        text: string;
+                    } | {
+                        /** @enum {string} */
+                        action: "group";
+                        /** Format: uuid */
+                        groupId: string;
+                        /** @enum {string} */
+                        kind: "memory" | "decision";
+                        text: string;
+                    } | {
+                        /** @enum {string} */
+                        action: "global";
+                        /** @enum {string} */
+                        confirm: "PUBLISH TO COMPANY";
+                        /** @enum {string} */
+                        kind: "memory" | "decision";
+                        text: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Saved */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            saved: boolean;
+                        };
+                    };
+                };
+                /** @description Context access denied */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Disabled or unavailable */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/session-context/{taskId}/{attachmentId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download a permitted session context delivery */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    taskId: string;
+                    attachmentId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description File attachment */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Context access denied */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Disabled or unavailable */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/metrics/definitions": {
         parameters: {
             query?: never;
@@ -29502,6 +29742,7 @@ export interface paths {
                                 failed: number | null;
                             };
                             steeringEnabled: boolean;
+                            sessionGroupContext?: boolean;
                             multiRuntimeEnabled: boolean;
                             devMode: boolean;
                         };

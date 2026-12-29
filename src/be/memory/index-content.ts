@@ -16,6 +16,7 @@ import { refreshLinks, storeLinks } from "@/be/memory/link-resolver";
 import { getStorage } from "@/be/storage";
 import type { AgentMemoryScope, AgentMemorySource } from "@/types";
 import { scrubSecrets } from "@/utils/secret-scrubber";
+import { isolatedContext } from "../../utils/context-mode";
 
 export interface IndexMemoryContentParams {
   /** Owner of the memory rows. null for an unowned swarm memory. */
@@ -80,6 +81,8 @@ export function taskCompletionMemoryKey(taskId: string): string {
 export async function indexMemoryContent(
   params: IndexMemoryContentParams,
 ): Promise<IndexMemoryContentResult> {
+  if (isolatedContext())
+    throw new MemoryKeyError("Scoped context requires explicit publication", "forbidden");
   const { agentId, content, name, scope, source, sourceTaskId, sourcePath, tags } = params;
 
   if (claimsExtensionActor(agentId)) {

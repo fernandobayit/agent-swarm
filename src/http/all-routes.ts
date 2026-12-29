@@ -45,6 +45,7 @@ import "./inbox-state";
 import "./integrations";
 import "./kv";
 import "./memory";
+import "./session-context";
 import "./metrics";
 import "./model-groups";
 import "./model-profiles";

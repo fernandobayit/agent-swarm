@@ -98,8 +98,12 @@ export async function listArtifacts(
   query: z.infer<typeof artifactQuery>,
   activeProvider: string,
   viewer?: { userId: string | null },
+  scope?: { roots: ReadonlySet<string>; attachment?: string; taskPathsOnly: boolean },
 ): Promise<z.infer<typeof artifactPage>> {
-  const rows = await getStorage().repos.tasks.listArtifactRows(viewer);
+  const rows = await getStorage().repos.tasks.listArtifactRows(
+    viewer,
+    scope ? [...scope.roots] : undefined,
+  );
   const groups = new Set<string>();
   const projects = new Map<string, z.infer<typeof projectSchema>>();
   const sessions = new Map<string, z.infer<typeof sessionSchema>>();
@@ -109,6 +113,13 @@ export async function listArtifacts(
   let total = 0;
   for (const row of rows) {
     const key = row.provider_key ?? row.path;
+    if (
+      scope &&
+      (!scope.roots.has(row.root_id) ||
+        (scope.attachment && row.id !== scope.attachment) ||
+        (scope.taskPathsOnly && !key?.startsWith(`tasks/${row.task_id}/`)))
+    )
+      continue;
     if (![row.id, row.task_id, row.root_id].every((id) => idSchema.safeParse(id).success)) continue;
     if (
       !key ||
